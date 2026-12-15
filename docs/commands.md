@@ -47,6 +47,47 @@ artex-sbx-cloud token
 active link when available. `token` shows the first-login token in a terminal
 until you set a password. Run `up` again to resume setup or reopen the link.
 
+## Manage the guest allow-list
+
+Run these commands on your Mac once the preview is ready. Use
+`network-allow-list`, `allow-list` or `al`. With no subcommand, you get the
+saved list. These commands only operate on the current rental.
+
+| Command | What it does |
+| --- | --- |
+| `artex-sbx-cloud al list` | Shows endpoints, upload budgets and notes. Also accepts `ls` |
+| `artex-sbx-cloud al show` | Prints the live nftables rules and counters |
+| `artex-sbx-cloud al add https://example.com docs` | Allows TCP port 443 with the optional note `docs` |
+| `artex-sbx-cloud al budget example.com:443 50` | Sets the upload budget to 50 MB per hour for that destination |
+| `artex-sbx-cloud al test https://example.com` | Checks one or more TCP destinations from the guest |
+| `artex-sbx-cloud al apply` | Resolves names again, reloads the firewall and updates guest host names |
+| `artex-sbx-cloud al rm example.com:443` | Removes the entry. Also accepts `remove`, `del` and `delete` |
+
+**Adding an entry gives the whole guest access to each resolved IPv4 address
+on that TCP port.** A URL path does not limit that access. HTTP defaults to
+80 and HTTPS to 443. You can also give an explicit `host:port`. Additional
+destinations must use public IPv4 addresses. The private model gateway
+at `10.242.169.3:4000` stays on the list. Keep secrets out of notes.
+
+Each change refreshes DNS and takes effect immediately. A name without
+an IPv4 answer opens nothing. Run `al apply` to retry. Adding an existing
+host and port keeps its note. To change a note or destination, remove the
+entry and add it again, then restore any custom budget.
+
+Use `budget example.com:443 default` to restore 200 MB per hour or
+`budget example.com:443 none` to remove the hourly limit. The shared
+1,000 kbit/s upload limit still applies. Reloading resets firewall counters
+and budget state.
+
+With no endpoints, `al test` checks the list and tries a destination
+expected to be blocked. A mismatch returns a nonzero exit code. A blocked
+result can also mean the service refused the connection or timed out.
+
+Changes persist across reconnects and expire with the rental. They leave
+task execution disabled. If a policy check fails, compare `al list` with
+`al show` and check `artex-sbx-cloud status`. A new rental starts with the
+gateway alone.
+
 ## If setup stops
 
 The VM can start billing before SSH works. Keep `up` running until you see

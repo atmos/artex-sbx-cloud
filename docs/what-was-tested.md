@@ -29,13 +29,22 @@ The client didn't sign in or choose a password. Observing the active timer
 doesn't establish that the provider will delete an unattended VM. See the
 [remaining checks](../PLAN.md#verify-on-a-fresh-rental).
 
+## Network allow-list
+
+On an existing rental, the installed client listed the private model
+gateway, displayed the live nftables counters and confirmed that the
+guest could connect to `10.242.169.3:4000`. The live policy stayed unchanged.
+The offline tests cover edits, DNS refresh, rollback and reconnects with
+a changed policy. Those cases still need a disposable Linux host for
+verification against the kernel.
+
 ## Run the local checks
 
 Run these from the repository root. They don't create a rental.
 
 | Command | Coverage |
 | --- | --- |
-| `make test` | Offline Rust tests, including configuration, SSH, rental identity and backup handling |
+| `make test` | Offline Rust tests and [allow-list tests](../tests/network.sh) using Bash and jq with simulated DNS, guest and firewall responses |
 | `make lint` | Rust formatting, Clippy and ShellCheck |
 | `bash tests/preview.sh` | The restricted HTTP handler, using Go without starting a server |
 | `make test-recovery` | Encryption, byte-for-byte recovery, PostgreSQL restore, company view and invalid archives |

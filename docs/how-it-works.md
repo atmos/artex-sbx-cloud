@@ -36,6 +36,23 @@ The gateway has its own Docker bridge. The model server is on a separate
 network. The guest checks a fixed completion through the gateway, then
 starts the panel and PostgreSQL with the model profile saved.
 
+## After the preview is ready
+
+The [network commands](commands.md#manage-the-guest-allow-list) use the
+rental's pinned SSH connection. The host checks the rental label, deadline,
+guest state and closed build window before changing the policy. It validates
+literal addresses and DNS answers, loads the new rules and updates the
+guest's host names. If the guest update fails, the host tries to restore
+the previous policy.
+
+After each successful change the Mac saves a fingerprint of the list,
+DNS answers and generated rules in `active.json`. A reconnect checks that
+fingerprint and compares the live set of IP addresses and ports with the
+saved destinations. Without a fingerprint it expects the original
+gateway-only policy. An interrupted update can leave the two machines
+out of sync. In that case reconnects and further edits fail, while
+`al list`, `al show` and `destroy` remain available.
+
 ## Back in the browser
 
 The client forwards only the web UI over SSH. It tries odd loopback ports

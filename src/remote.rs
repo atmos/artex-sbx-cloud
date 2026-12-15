@@ -11,7 +11,9 @@ use std::{
 };
 
 const REMOTE: &str = "/root/artex-cloud";
+const NETWORK: &str = include_str!("../host/network.sh");
 const SCRIPTS: &[(&str, &str)] = &[
+    ("network.sh", NETWORK),
     ("bootstrap", include_str!("../host/bootstrap")),
     ("panel-build", include_str!("../host/panel-build")),
     ("sandbox.sh", include_str!("../host/sandbox.sh")),
@@ -99,6 +101,16 @@ impl Host {
     }
 
     fn run(&self, cmd: &str, input: &[u8], first: bool) -> Result<String> {
+        let out = self.execute(cmd, input, first)?;
+        ensure!(
+            out.status.success(),
+            "remote command failed ({})",
+            out.status
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn execute(&self, cmd: &str, input: &[u8], first: bool) -> Result<std::process::Output> {
         let mut child = self
             .base(first)
             .args([
@@ -118,12 +130,29 @@ impl Host {
         let written = child.stdin.take().unwrap().write_all(input);
         let out = child.wait_with_output()?;
         written?;
-        ensure!(
-            out.status.success(),
-            "remote command failed ({})",
-            out.status
-        );
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(out)
+    }
+
+    pub fn network(&self, job: &Job, args: &[String]) -> Result<Option<String>> {
+        // Stream the same helpers used at boot so an already running preview
+        // can use the current client. Keep request data off the SSH command line.
+        let script = network_script(job, args)?;
+        let out = self.execute("bash -se", script.as_bytes(), false)?;
+        // Only this command returns diagnostics on stdout, including failed
+        // guest tests. Never forward general bootstrap or SSH stderr.
+        let text = String::from_utf8_lossy(&out.stdout);
+        let edit = matches!(args[0].as_str(), "add" | "rm" | "budget" | "apply");
+        let (message, hash) = network_response(&text, edit && out.status.success())?;
+        let message = message.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "?");
+        if !out.status.success() {
+            eprint!("{message}");
+            bail!(
+                "network-allow-list failed ({}). Check status and the live rules with al show",
+                out.status
+            );
+        }
+        print!("{message}");
+        Ok(hash)
     }
 
     pub fn connection_check(&self) -> Result<()> {
@@ -262,7 +291,14 @@ guest_run 'cd "$APP" && din compose exec -T postgres psql -X -qAt -U artex -d ar
 
     pub fn link(&self, job: &Job) -> Result<u16> {
         let remote: u16 = self
-            .call("cd /root/artex-cloud && bash bootstrap link", &[])?
+            .call(
+                "bash -se",
+                format!(
+                    "{NETWORK}\nnetwork_init\npreview_link '{}' </dev/null\n",
+                    job.approved_network()?
+                )
+                .as_bytes(),
+            )?
             .parse()?;
         ensure!(
             (8787..=8801).contains(&remote) && remote % 2 == 1,
@@ -318,6 +354,38 @@ guest_run 'cd "$APP" && din compose exec -T postgres psql -X -qAt -U artex -d ar
     }
 }
 
+fn network_response(text: &str, edit: bool) -> Result<(&str, Option<String>)> {
+    if !edit {
+        return Ok((text, None));
+    }
+    let (message, hash) = text
+        .trim_end()
+        .rsplit_once("policy-sha256=")
+        .context("missing network fingerprint after remote update")?;
+    ensure!(
+        crate::network::valid_hash(hash),
+        "invalid remote network fingerprint"
+    );
+    Ok((message, Some(hash.to_owned())))
+}
+
+fn network_script(job: &Job, args: &[String]) -> Result<String> {
+    // Single-quote each argument as one literal bash word, including empty notes.
+    let mut script = format!(
+        "{NETWORK}\nnetwork_init\nnetwork_request '{}' {} '{}'",
+        job.label,
+        job.deadline,
+        job.approved_network()?
+    );
+    for arg in args {
+        script.push_str(" '");
+        script.push_str(&arg.replace('\'', "'\\''"));
+        script.push('\'');
+    }
+    script.push_str(" </dev/null 2>&1\n");
+    Ok(script)
+}
+
 fn healthy(port: u16, label: &str) -> bool {
     ["/api/ready", "/"].iter().all(|path| {
         let Ok(out) = command("/usr/bin/curl")
@@ -366,6 +434,52 @@ fn check_response(text: &str, path: &str, label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_request_passes_literal_arguments() {
+        let job = serde_json::from_value(serde_json::json!({
+            "label":"artex-ui-1234567890123456", "deadline": 100, "rate":1.0,
+            "armed":true, "started":true,
+        }))
+        .unwrap();
+        let note = r#"it's my "$HOME" $(echo wrong); \*"#;
+        let script =
+            network_script(&job, &["add".into(), "example.org:443".into(), note.into()]).unwrap();
+        let command = script.strip_prefix(NETWORK).unwrap();
+        let script = format!(
+            r#"network_init() {{ :; }}
+network_request() {{ printf '%s\n' "$@"; }}
+{command}"#
+        );
+        let result = Command::new("bash")
+            .args(["-ec", &script])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!(
+                "{}\n100\ninitial\nadd\nexample.org:443\n{note}\n",
+                job.label
+            )
+        );
+    }
+
+    #[test]
+    fn only_edits_can_return_a_network_fingerprint() {
+        let hash = "ab".repeat(32);
+        let result = format!("notice\npolicy-sha256={hash}\n");
+        assert_eq!(
+            network_response(&result, true).unwrap(),
+            ("notice\n", Some(hash))
+        );
+        assert_eq!(
+            network_response(&result, false).unwrap(),
+            (result.as_str(), None)
+        );
+        assert!(network_response("policy-sha256=bogus", true).is_err());
+        assert!(network_response("", true).is_err());
+    }
 
     #[test]
     fn web_and_database_checks_require_this_rental() {

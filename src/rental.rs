@@ -30,8 +30,22 @@ pub struct Job {
     ip: Option<Ipv4Addr>,
     port: Option<u16>,
     pub local_port: Option<u16>,
+    /// Missing on older rentals and until the first explicit network edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_hash: Option<String>,
     armed: bool,
     started: bool,
+}
+
+impl Job {
+    // A malformed network fingerprint must never prevent teardown.
+    pub fn approved_network(&self) -> Result<&str> {
+        match self.network_hash.as_deref() {
+            None => Ok("initial"),
+            Some(hash) if crate::network::valid_hash(hash) => Ok(hash),
+            _ => bail!("invalid saved network fingerprint"),
+        }
+    }
 }
 
 pub struct Store {
@@ -145,6 +159,38 @@ impl Store {
         }
         self.retire(key, j)?;
         println!("Instance {id} confirmed gone.");
+        Ok(())
+    }
+
+    pub fn network(&self, args: &[String]) -> Result<()> {
+        self.lock()?;
+        let mut job = self
+            .load()?
+            .context("no active rental. Run artex-sbx-cloud up first")?;
+        ensure!(
+            job.armed && job.started,
+            "rental setup is incomplete. Check status"
+        );
+        ensure!(
+            now() < job.deadline,
+            "rental deadline reached. Check status"
+        );
+        let row = lookup(&credentials::read(0)?, &job)?.context("instance gone. Check status")?;
+        ensure!(
+            provider_ready(&row),
+            "instance is not running. Check status"
+        );
+        let host = self.host(&job)?;
+        ensure!(
+            now() < job.deadline,
+            "rental deadline reached. Check status"
+        );
+        if let Some(hash) = host.network(&job, args)? {
+            job.network_hash = Some(hash);
+            self.save(&job)
+                .context("remote policy applied but could not save its fingerprint")?;
+            println!("Applied the allow-list to the running guest.");
+        }
         Ok(())
     }
 
@@ -361,6 +407,7 @@ impl Store {
             ip: None,
             port: None,
             local_port: None,
+            network_hash: None,
             armed: false,
             started: false,
         };

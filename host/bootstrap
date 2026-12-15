@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # This file runs only on a fresh, single-use verification VM.
 set -euo pipefail
+# shellcheck source=host/network.sh
 cd /root/artex-cloud
-umask 077
-export ARTEX_SBX_STATE=/var/lib/artex-preview
-export ARTEX_SBX_BUILD_MINUTES=60
-# shellcheck source=host/sandbox.sh
-source ./sandbox.sh
+source ./network.sh
+network_init
 
 stage() { printf '%s\n' "$2" > "$1.new"; mv "$1.new" "$1"; }
 fail_stage() { stage "$1" "failed-$2"; }
@@ -130,20 +128,11 @@ guest() (
   stage guest.state sealed
 )
 
-boundary_check() {
-  local window pairs
-  window="$(nft list set inet artex_sandbox sbx_build_window)"
-  [[ "$window" != *artex0* ]] || return 1
-  pairs="$(nft list set inet artex_sandbox allowed)"
-  [[ "$pairs" == *"10.242.169.3 . 4000"* && "$(grep -oE '([0-9]+\.){3}[0-9]+ \. [0-9]+' <<<"$pairs" | wc -l)" -eq 1 ]] || return 1
-  [[ "$(al_count)" == 1 && "$(policy_mode)" == closed ]]
-}
-
 panel() {
   stage stage verifying-network
   printf '10.242.169.3:4000\thttp://10.242.169.3:4000\tprivate-model\n' >"$ALLOW_LIST"
   apply_allow_list
-  boundary_check
+  boundary_check initial
   stage stage model-response
   # Only a fixed, harmless completion. No agent or tool calls.
   gssh 'umask 077; cat > ~/model-test' <model-test
@@ -159,21 +148,11 @@ panel() {
   guest_run "$G_UP" 180 "$GUEST_IP"
   guest_run "$G_LLM" | grep -E '^llm=(saved|same)$'
   guest_run "$G_UP" 180 "$GUEST_IP"
-  boundary_check
+  boundary_check initial
   start_tunnel
   stage stage validating
   check
   stage stage ready
-}
-
-check() {
-  boundary_check
-  [[ "$(docker inspect -f '{{.State.Running}}' artex-cloud-gateway)" == true ]]
-  curl -fsS -m 4 -o /dev/null http://127.0.0.1:18080/health
-  guest_run 'cd "$APP" && test "$(d compose ps --services --status running | sort | xargs)" = "artex postgres"'
-  tunnel_alive || start_tunnel
-  curl -fsS -m 4 "$(web_url)/api/ready" | jq -e '.ready == true' >/dev/null
-  [[ "$(curl -sS -o /dev/null -m 5 -w '%{http_code}' -X POST "$(web_url)/api/preview-write-check")" == 403 ]]
 }
 
 case "$1" in
@@ -218,11 +197,7 @@ case "$1" in
   status)
     printf '%s %s %s\n' "$(cat stage)" "$(cat guest.state 2>/dev/null || true)" "$(cat model.state 2>/dev/null || true)"
     ;;
-  link)
-    [[ "$(cat stage)" == ready ]]
-    check >/dev/null
-    tunnel_port web
-    ;;
+  link) preview_link ;;
   token)
     [[ "$(cat stage)" == ready ]]
     guest_run "$G_TOKEN"

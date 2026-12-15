@@ -5,6 +5,7 @@ mod company_view;
 mod config;
 mod credentials;
 mod duration;
+mod network;
 mod r2;
 mod remote;
 mod rental;
@@ -71,6 +72,13 @@ enum Action {
     },
     /// Show this workstation's active rental and expiry.
     Status,
+    /// Manage outbound TCP access for the active preview guest.
+    #[command(visible_aliases = ["allow-list", "al"],
+        after_help = "Run without a subcommand to list entries. Changes apply immediately to this rental.\nThe private model gateway stays enabled. Additional destinations must use public IPv4.")]
+    NetworkAllowList {
+        #[command(subcommand)]
+        action: Option<network::Network>,
+    },
     /// Show the first-login token in this terminal.
     Token,
     /// End this workstation's rental and discard its data.
@@ -193,6 +201,10 @@ fn main() -> Result<()> {
             }
         }
         Action::Status => rental::Store::open()?.status(false)?,
+        Action::NetworkAllowList { action } => {
+            let args = action.unwrap_or_default().args()?;
+            rental::Store::open()?.network(&args)?;
+        }
         Action::Token => rental::Store::open()?.status(true)?,
         Action::Destroy { yes } => {
             let store = rental::Store::open()?;

@@ -44,6 +44,19 @@ running until it verifies the deletion timer. Open the local URL it prints
 and use the separate setup token for your first login. Run `up` again to
 reconnect to the same rental.
 
+### View the guest's network access
+
+Once the preview is ready, check its saved destinations and the live firewall.
+
+```sh
+artex-sbx-cloud al list
+artex-sbx-cloud al show
+```
+
+Each rental starts with only the private model gateway. You can
+[manage the allow-list](docs/commands.md#manage-the-guest-allow-list)
+for that rental without restarting the guest.
+
 ### End the rental
 
 **Billing continues after you close the browser or SSH tunnel.** End the
