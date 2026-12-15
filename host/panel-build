@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Run in the disposable guest after checking out the exact ARTEX commit.
+# The production Dockerfile also packages third party tools. Only keep its
+# web export and Go build stages. This panel has no runner or worker image.
+set -euo pipefail
+cd "$HOME/artex"
+test "$(git rev-parse HEAD)" = "6479ed70f339057118e32b93df238850eed658b7"
+python3 - <<'PY'
+from pathlib import Path
+p=Path("cmd/artex/main.go")
+s=p.read_text()
+needle='Handler:           srv.Handler(),'
+assert s.count(needle)==1
+p.write_text(s.replace(needle,'Handler:           preview(srv.Handler()),'))
+PY
+cat >cmd/artex/preview.go <<'GO'
+package main
+import ("net/http"; "os"; "strings"; "path")
+
+// A UI verification build. Disable writes except local authentication
+// and model checks. The runner and recording proxy are also unavailable.
+func preview(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("X-Artex-Cloud", os.Getenv("CLOUD_ID"))
+        p := r.URL.Path
+        allow := r.Method == "GET" || r.Method == "HEAD"
+        if r.Method == "POST" {
+            switch p {
+            case "/api/auth/init", "/api/auth/login", "/api/auth/change-password", "/api/llm/test", "/api/llm/models":
+                allow = true
+            }
+        }
+        if !allow || r.Header.Get("Upgrade") != "" || strings.HasPrefix(p, "/api/") && (path.Clean(p) != p || r.URL.RawPath != "") {
+            http.Error(w, "Read-only cloud preview. Task execution disabled.", http.StatusForbidden)
+            return
+        }
+        next.ServeHTTP(w,r)
+    })
+}
+GO
+grep -q '^# .*third-party tools' Dockerfile
+sed '/^# .*third-party tools/,$d' Dockerfile >Preview.Dockerfile
+cat >>Preview.Dockerfile <<'IMAGE'
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+WORKDIR /app
+RUN groupadd --gid 10001 artex-exec && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app/data/exec-home --shell /usr/sbin/nologin artex-exec \
+    && mkdir -p -m 0700 /app/keys /app/data /app/skills && chmod 0711 /root \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+COPY --from=build /out/artex /app/artex
+ENTRYPOINT ["/app/artex","-addr",":8787","-proxy","127.0.0.1:8788"]
+IMAGE
+cat >docker-compose.yml <<'YAML'
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_DB: artex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  artex:
+    image: artex:preview
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      CLOUD_ID: ${CLOUD_ID:-pending}
+      ARTEX_PG_HOST: postgres
+      ARTEX_PG_PORT: "5432"
+      ARTEX_PG_USER: artex
+      ARTEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?}
+      ARTEX_PG_DBNAME: artex
+      ARTEX_PG_SSLMODE: disable
+      ARTEX_JWT_KEY_DIR: /app/keys
+      ARTEX_SANDBOX: required
+      ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?}
+      ARTEX_RUNNER_URL: http://127.0.0.1:1
+      ARTEX_LLM_PROVIDER: openai
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
+      ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
+      ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ARTEX_UPDATE_CHECK: "0"
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - data:/app/data
+      - keys:/app/keys
+volumes:
+  data:
+  keys:
+  pgdata:
+YAML
+sudo -n docker compose pull -q postgres
+sudo -n docker build --build-arg TARGETOS=linux --build-arg TARGETARCH=amd64 \
+  --build-arg ARTEX_VERSION=v0.7.1-preview --build-arg "ARTEX_REVISION=$(git rev-parse HEAD)" \
+  -f Preview.Dockerfile -t artex:preview .

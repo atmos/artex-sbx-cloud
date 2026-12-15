@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Run the pinned llama.cpp image and check its local health endpoint.
+set -euo pipefail
+
+die()  { echo "model-server: $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+
+name="artex-cloud-llama"
+net="artex-cloud-model"
+image="${ENGINE_IMAGE:-artex-cloud/llama:pinned}"
+data="${MODEL_DATA:-/data/model-data}"
+keyfile="${MODEL_KEY_FILE:-/var/tmp/artex-cloud/model.key}"
+check_port=18080
+# Bound the space Docker uses for the engine's rotated logs.
+log_max_size=50m
+log_max_files=3
+context="${MODEL_CONTEXT:-262144}"
+kv="${MODEL_KV:-q8_0}"
+parallel="${MODEL_PARALLEL:-1}"
+drafting="${MODEL_DRAFTING:-mtp}"
+served="${MODEL:-qwen4-35b-a3b}"
+
+cmd_start() {
+  sudo docker image inspect "$image" >/dev/null 2>&1 || die "missing engine image $image"
+  [[ -s "$data/model.gguf" ]] || die "missing model at $data/model.gguf"
+  # The NVIDIA runtime is usually in the image's /etc/docker/daemon.json, but some rented
+  # hosts come up without it or lose it during setup, and the model server cannot see the
+  # GPU without it (seen 2026-11-29 on an RTX 6000 Ada host). Register it ourselves and
+  # restart Docker when it is missing, rather than failing the run. No artex-cloud container is
+  # running yet, so the restart is safe.
+  if ! sudo docker info 2>/dev/null | grep -q 'Runtimes:.*nvidia'; then
+    info "Docker has no NVIDIA runtime; configuring it with nvidia-ctk and restarting Docker"
+    sudo nvidia-ctk runtime configure --runtime=docker >/dev/null 2>&1 \
+      || die "could not configure Docker's NVIDIA runtime with nvidia-ctk"
+    sudo systemctl restart docker; sleep 3
+    sudo docker info 2>/dev/null | grep -q 'Runtimes:.*nvidia' \
+      || die "Docker still has no NVIDIA runtime after configuring it"
+  fi
+  sudo install -d -m 0755 "$data" "$(dirname "$keyfile")"
+  [[ -s "$keyfile" ]] || ( umask 077; openssl rand -hex 24 | sudo tee "$keyfile" >/dev/null; sudo chmod 600 "$keyfile" )
+  sudo docker network inspect "$net" >/dev/null 2>&1 || sudo docker network create --subnet 10.242.168.0/24 "$net" >/dev/null
+  sudo docker rm -f "$name" >/dev/null 2>&1 || true
+  # The GPU's device files are passed by name as well as through --gpus. With systemd's
+  # cgroup driver, any `systemctl daemon-reload` on the host rewrites a running container's
+  # device rules and drops the ones the NVIDIA runtime added, and the container loses its
+  # GPU ("Failed to initialize NVML", "no CUDA-capable device"). Devices named
+  # here survive the reload.
+  local d devices=()
+  for d in /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia-modeset /dev/nvidia[0-9]*; do
+    [[ -e "$d" ]] && devices+=(--device "$d")
+  done
+  ((${#devices[@]})) || die "no NVIDIA device files on this host"
+  # The multi-token-prediction drafter guesses one token ahead. Depth 1 is deliberate:
+  # llama.cpp crashes on Qwen4 (qwen4exp) with draft depth >= 2 (ggml-org/llama.cpp#33673,
+  # reproduced on single and multi GPU); depth 1 runs clean and keeps most of the speedup.
+  local spec=()
+  case "$drafting" in
+    mtp) spec=(--spec-type draft-mtp --spec-draft-n-max 1) ;;
+    off) spec=(--spec-type none) ;;
+    *)   die "MODEL_DRAFTING is mtp or off, not \"$drafting\"" ;;
+  esac
+  # The key reaches the server as a mounted file, never on the command line or in the
+  # environment, so it is not in `docker inspect` or the host's process list.
+  sudo docker run -d --name "$name" --gpus all "${devices[@]}" --network "$net" --restart no \
+    -p "127.0.0.1:$check_port:8080" \
+    --log-driver json-file --log-opt "max-size=$log_max_size" --log-opt "max-file=$log_max_files" \
+    --ulimit memlock=-1:-1 --shm-size 2g --stop-timeout 120 \
+    -v "$data:/models:ro" -v "$keyfile:/run/model.key:ro" \
+    "$image" \
+    -m /models/model.gguf --alias "$served" --host 0.0.0.0 --port 8080 --api-key-file /run/model.key \
+    --ctx-size "$context" --parallel "$parallel" --threads 8 --threads-batch 8 \
+    --n-gpu-layers 99 --n-cpu-moe 0 --load-mode mmap --lazy-mode on \
+    --override-tensor per_layer_token_embd=CPU "${spec[@]}" \
+    --fit off --flash-attn on --batch-size 2048 --ubatch-size 512 --cache-reuse 256 \
+    --cache-type-k "$kv" --cache-type-v "$kv" --jinja --metrics --no-webui \
+    --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --presence-penalty 0.0 --repeat-penalty 1.0 \
+    >/dev/null
+  info "model server starting (loading /models/model.gguf into VRAM)"
+}
+
+# /health is 200 only once the model is loaded and serving (503 while it loads). It needs
+# no key; the other endpoints do, and get it on curl's stdin so it is never an argument.
+serving() { curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$check_port/health" 2>/dev/null; }
+
+authed() { # authed <path>: GET an endpoint that needs the key
+  printf 'header = "Authorization: Bearer %s"\n' "$(sudo cat "$keyfile")" \
+    | curl -fsS -m 10 -K - "http://127.0.0.1:$check_port$1" 2>/dev/null
+}
+
+running() { [[ "$(sudo docker inspect "$name" --format '{{.State.Running}}' 2>/dev/null)" == "true" ]]; }
+
+# The window the engine serves, from /props. The gateway reports this to the tools so a
+# tool sizes itself to the window the engine actually loaded, not the one asked for.
+cmd_context() {
+  local served_ctx
+  served_ctx="$(authed /props | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+gen = d.get("default_generation_settings") or {}
+for v in (gen.get("n_ctx"), d.get("n_ctx")):
+    if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+        print(v); break
+' 2>/dev/null)" || served_ctx=""
+  if [[ ! "$served_ctx" =~ ^[1-9][0-9]*$ ]]; then
+    echo "model-server: the engine does not say what window it serves; reporting the one asked for, $context" >&2
+    echo "$context"
+    return
+  fi
+  (( served_ctx == context )) \
+    || echo "model-server: asked for a window of $context tokens; the engine serves $served_ctx" >&2
+  echo "$served_ctx"
+}
+
+cmd_wait() {
+  local limit="${1:-2400}" s=$SECONDS last=""
+  while ! serving; do
+    running || { sudo docker logs --tail 15 "$name" 2>&1; die "the model server stopped before it was ready"; }
+    (( SECONDS - s < limit )) || die "the model server was not ready within ${limit}s"
+    last="$(sudo docker logs --tail 1 "$name" 2>&1 | cut -c1-110)"
+    (( (SECONDS - s) % 60 < 10 )) && echo "    waiting ($((SECONDS - s))s): $last"
+    sleep 10
+  done
+  info "model server ready after $((SECONDS - s))s of waiting"
+}
+
+case "${1:-}" in
+  start)  cmd_start ;;
+  wait)   cmd_wait "${2:-}" ;;
+
+  cache)  : ;;  # llama.cpp has no single conversation-cache figure; nothing to report
+  status) sudo docker ps -a --filter "name=^$name$" --format '{{.Names}}  {{.Status}}'; serving && echo "serving" || echo "not serving yet" ;;
+  logs)   sudo docker logs --tail "${2:-30}" "$name" 2>&1 ;;
+  log)    sudo docker inspect "$name" >/dev/null 2>&1 || die "no model server container"
+          sudo docker logs --timestamps "$name" 2>&1 ;;
+  stop)   sudo docker rm -f "$name" >/dev/null 2>&1 || true; info "model server stopped" ;;
+  url)    echo "http://$name:8080/v1" ;;
+  context) cmd_context ;;
+  *)      echo "usage: model-server {start|wait [seconds]|cache|status|logs [lines]|log|stop|url|context}" >&2; exit 1 ;;
+esac

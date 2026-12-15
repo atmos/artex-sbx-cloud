@@ -1,0 +1,33 @@
+# artex-sbx-cloud. Keep credentials in Keychain or the environment.
+# Fill in the empty strings and replace each zero with the object size in bytes.
+model = ""  # Name the model will use in ARTEX.
+
+[provider]
+max_dph = 2.0  # Maximum hourly compute price in USD.
+
+[r2]
+account_id = ""  # 32 lowercase hex digits.
+bucket = ""
+
+[timeouts]
+instance_deadline = "2h"
+signed_url = "1h"
+
+# Each key is a path within the bucket. Use the SHA-256 of the uploaded file.
+[artifacts.model]
+name = "model.gguf"
+key = ""
+sha256 = ""
+size = 0
+
+[artifacts.engine_image]
+name = "llama.tar.zst"
+key = ""
+sha256 = ""
+size = 0
+
+[artifacts.litellm_image]
+name = "litellm.tar.zst"
+key = ""
+sha256 = ""
+size = 0

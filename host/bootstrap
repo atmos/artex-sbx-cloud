@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# This file runs only on a fresh, single-use verification VM.
+set -euo pipefail
+cd /root/artex-cloud
+umask 077
+export ARTEX_SBX_STATE=/var/lib/artex-preview
+export ARTEX_SBX_BUILD_MINUTES=60
+# shellcheck source=host/sandbox.sh
+source ./sandbox.sh
+
+stage() { printf '%s\n' "$2" > "$1.new"; mv "$1.new" "$1"; }
+fail_stage() { stage "$1" "failed-$2"; }
+packages() {
+  [[ -c /dev/kvm && -c /dev/net/tun ]]
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o DPkg::Lock::Timeout=300 update -qq
+  apt-get -o DPkg::Lock::Timeout=300 install -qy --no-install-recommends \
+    aria2 zstd qemu-system-x86 qemu-utils genisoimage iproute2 nftables iptables \
+    curl openssl openssh-client ca-certificates jq
+  nvidia-smi -L | grep -q '^GPU '
+  docker version >/dev/null
+  if ! docker info 2>/dev/null | grep 'Runtimes:.*nvidia' >/dev/null; then
+    nvidia-ctk runtime configure --runtime=docker
+    systemctl restart docker
+  fi
+  need_tools
+  id -u preview-vm >/dev/null 2>&1 || useradd --system --no-create-home --groups kvm --shell /usr/sbin/nologin preview-vm
+}
+
+# The R2 links are in a private input file and reach aria2 only on stdin.
+fetch() {
+  local object="$1" dest="$2" url sha
+  url="$(jq -er ".$object.url" inputs)"
+  sha="$(jq -er ".$object.sha" inputs)"
+  [[ "$sha" =~ ^[a-f0-9]{64}$ ]]
+  printf '%s\n dir=%s\n out=%s\n' "$url" "$(dirname "$dest")" "$(basename "$dest")" |
+    aria2c --input-file=- --quiet -x 8 -s 8 -k 64M --file-allocation=none --continue=true >/dev/null 2>&1
+  printf '%s  %s\n' "$sha" "$dest" | sha256sum -c --quiet -
+}
+
+load_image() {
+  local id file="$PWD/$1.tar.zst"
+  fetch "$1" "$file"
+  id="$(zstd -dc "$file" | docker load | sed -n 's/^Loaded image\( ID\)\?: //p' | tail -1)"
+  [[ -n "$id" ]]
+  docker tag "$id" "artex-cloud/$2:pinned"
+  rm -f "$file"
+}
+
+model() (
+  set -Eeuo pipefail
+  trap 'fail_stage model.state "$(cat model.state)"' ERR
+  stage model.state engine
+  load_image engine llama
+  stage model.state weights
+  install -d -m 755 /data/model-data
+  fetch weights /data/model-data/model.gguf
+  stage model.state loading
+  bash model-server start
+  stage model.state gateway-image
+  load_image gateway litellm
+  rm -f inputs
+  stage model.state gpu
+  bash model-server wait 1800
+  gateway
+)
+
+gateway() (
+  set -Eeuo pipefail
+  trap 'fail_stage model.state "$(cat model.state)"' ERR
+  stage model.state gateway
+  # shellcheck source=host/gateway.sh
+  source ./gateway.sh
+  mkdir -p gateway
+  custom_auth >gateway/custom_auth.py
+  config "$MODEL" "$(bash model-server context)" "" >gateway/config.yaml
+  chmod 644 gateway/custom_auth.py gateway/config.yaml
+  openssl rand -hex 32 >gateway/guest.key
+  {
+    printf 'LITELLM_MASTER_KEY=%s\nGUEST_KEY=%s\nGUEST_MODELS=%s\n' "$(openssl rand -hex 32)" "$(cat gateway/guest.key)" "$MODEL"
+    printf 'UPSTREAM_URL=%s\nUPSTREAM_KEY=%s\n' "$(bash model-server url)" "$(cat /var/tmp/artex-cloud/model.key)"
+    printf 'LITELLM_TELEMETRY=False\nLITELLM_LOCAL_MODEL_COST_MAP=True\n'
+  } >gateway/runtime.env
+  # A dedicated bridge, reachable only via the sandbox tap. The model
+  # server is on a different network. Publish on loopback alone.
+  docker network inspect artex-cloud-preview >/dev/null 2>&1 || \
+    docker network create --subnet 10.242.169.0/24 \
+      --opt com.docker.network.bridge.trusted_host_interfaces=artex0 artex-cloud-preview >/dev/null
+  docker create --name artex-cloud-gateway --network artex-cloud-preview --ip 10.242.169.3 \
+    --publish 127.0.0.1:14000:4000 \
+    --security-opt no-new-privileges:true --env-file gateway/runtime.env \
+    -v "$PWD/gateway/config.yaml:/app/config.yaml:ro" -v "$PWD/gateway/custom_auth.py:/app/custom_auth.py:ro" \
+    artex-cloud/litellm:pinned --config /app/config.yaml --host 0.0.0.0 --port 4000 --num_workers 1 >/dev/null
+  rm -f gateway/runtime.env
+  docker network connect artex-cloud-model artex-cloud-gateway
+  docker start artex-cloud-gateway >/dev/null
+  for _ in {1..90}; do
+    if curl -fsS -m 3 -o /dev/null http://10.242.169.3:4000/health/liveliness 2>/dev/null; then
+      stage model.state ready
+      exit 0
+    fi
+    sleep 2
+  done
+  false
+)
+
+guest() (
+  set -Eeuo pipefail
+  trap 'fail_stage guest.state "$(cat guest.state)"' ERR
+  stage guest.state image
+  init_state
+  [[ ! -s "$ALLOW_LIST" && ! -e "$DISK" ]]
+  install -d -m 700 "$VM_HOME"
+  boundary_up closed
+  make_guest
+  # Keep the guest process unprivileged. Only the VM files need its uid.
+  chown preview-vm "$VM_HOME" "$DISK" "$SEED"
+  stage guest.state boot
+  start_guest
+  plumb
+  stage guest.state packages
+  open_window
+  guest_run "$G_PROVISION"
+  stage guest.state checkout
+  guest_run "$G_CHECKOUT" "$ARTEX_REPO" "$ARTEX_REF" "$ARTEX_COMMIT"
+  push_env >/dev/null
+  stage guest.state panel-build
+  gssh 'bash -se' <panel-build
+  close_window
+  stage guest.state sealed
+)
+
+boundary_check() {
+  local window pairs
+  window="$(nft list set inet artex_sandbox sbx_build_window)"
+  [[ "$window" != *artex0* ]] || return 1
+  pairs="$(nft list set inet artex_sandbox allowed)"
+  [[ "$pairs" == *"10.242.169.3 . 4000"* && "$(grep -oE '([0-9]+\.){3}[0-9]+ \. [0-9]+' <<<"$pairs" | wc -l)" -eq 1 ]] || return 1
+  [[ "$(al_count)" == 1 && "$(policy_mode)" == closed ]]
+}
+
+panel() {
+  stage stage verifying-network
+  printf '10.242.169.3:4000\thttp://10.242.169.3:4000\tprivate-model\n' >"$ALLOW_LIST"
+  apply_allow_list
+  boundary_check
+  stage stage model-response
+  # Only a fixed, harmless completion. No agent or tool calls.
+  gssh 'umask 077; cat > ~/model-test' <model-test
+  { echo "$MODEL"; cat gateway/guest.key; } | gssh 'python3 ~/model-test'
+  stage stage configuring
+  {
+    printf 'CLOUD_ID=%s\nARTEX_LLM_MODEL=%s\n' "$CLOUD_ID" "$MODEL"
+    printf 'ARTEX_LLM_PROVIDER=openai\nARTEX_LLM_PRIVATE_ENDPOINTS=10.242.169.3:4000\nARTEX_LLM_BASE_URL=http://10.242.169.3:4000/v1\n'
+    printf 'OPENAI_API_KEY=%s\n' "$(cat gateway/guest.key)"
+  } >"$ENV_FILE"
+  push_env >/dev/null
+  stage stage panel
+  guest_run "$G_UP" 180 "$GUEST_IP"
+  guest_run "$G_LLM" | grep -E '^llm=(saved|same)$'
+  guest_run "$G_UP" 180 "$GUEST_IP"
+  boundary_check
+  start_tunnel
+  stage stage validating
+  check
+  stage stage ready
+}
+
+check() {
+  boundary_check
+  [[ "$(docker inspect -f '{{.State.Running}}' artex-cloud-gateway)" == true ]]
+  curl -fsS -m 4 -o /dev/null http://127.0.0.1:18080/health
+  guest_run 'cd "$APP" && test "$(d compose ps --services --status running | sort | xargs)" = "artex postgres"'
+  tunnel_alive || start_tunnel
+  curl -fsS -m 4 "$(web_url)/api/ready" | jq -e '.ready == true' >/dev/null
+  [[ "$(curl -sS -o /dev/null -m 5 -w '%{http_code}' -X POST "$(web_url)/api/preview-write-check")" == 403 ]]
+}
+
+case "$1" in
+  start)
+    set -E
+    trap 'fail_stage stage "$(cat stage)"' ERR
+    stage stage packages
+    packages
+    export MODEL MODEL_CONTEXT MODEL_PARALLEL MODEL_KV MODEL_DRAFTING CLOUD_ID
+    MODEL="$(jq -er '.model' inputs)"
+    MODEL_CONTEXT="$(jq -er '.context' inputs)"
+    MODEL_PARALLEL="$(jq -er '.parallel' inputs)"
+    MODEL_KV="$(jq -er '.kv' inputs)"
+    MODEL_DRAFTING="$(jq -er '.drafting' inputs)"
+    CLOUD_ID="$(jq -er '.label' inputs)"
+    jq -c '{"model":.model,"label":.label}' inputs >preview.json
+    stage stage starting
+    model >model.log 2>&1 & mpid=$!
+    guest >guest.log 2>&1 & gpid=$!
+    wait "$mpid"
+    wait "$gpid"
+    panel
+    ;;
+  gateway-only)
+    [[ "$(cat guest.state)" == sealed ]]
+    MODEL="$(jq -er '.model' preview.json)"
+    export MODEL
+    gateway
+    ;;
+  guest-only)
+    [[ ! -e "$DISK" ]]
+    guest
+    ;;
+  panel-only)
+    [[ "$(cat guest.state)" == sealed && "$(cat model.state)" == ready ]]
+    set -E
+    trap 'fail_stage stage "$(cat stage)"' ERR
+    MODEL="$(jq -er '.model' preview.json)"
+    CLOUD_ID="$(jq -er '.label' preview.json)"
+    panel
+    ;;
+  status)
+    printf '%s %s %s\n' "$(cat stage)" "$(cat guest.state 2>/dev/null || true)" "$(cat model.state 2>/dev/null || true)"
+    ;;
+  link)
+    [[ "$(cat stage)" == ready ]]
+    check >/dev/null
+    tunnel_port web
+    ;;
+  token)
+    [[ "$(cat stage)" == ready ]]
+    guest_run "$G_TOKEN"
+    ;;
+  *) exit 64 ;;
+esac

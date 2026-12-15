@@ -1,0 +1,11 @@
+# Executed in the UI guest, with the model-only credential on stdin.
+import json, sys, urllib.request
+model, key = sys.stdin.read().splitlines()
+payload = json.dumps({"model": model, "messages": [{"role": "user", "content": "Reply with only the number 4."}], "max_tokens": 128, "temperature": 0}).encode()
+request = urllib.request.Request("http://10.242.169.3:4000/v1/chat/completions", data=payload,
+    headers={"Content-Type":"application/json","Authorization":"Bearer "+key})
+with urllib.request.urlopen(request, timeout=120) as response:
+    result = json.load(response)
+    if not result["choices"][0]["message"].get("content", "").strip():
+        raise RuntimeError("no model response")
+print("Private model completion received")

@@ -1,0 +1,52 @@
+# What was tested
+
+## Two rentals on December 14, 2026
+
+The first VM never accepted SSH. The client removed the temporary key and
+Vast.ai confirmed the instance was gone.
+
+A replacement Vast.ai L40 ran the UI and model after three changes during
+first boot. **A fresh launch with all three fixes is still untested.**
+
+- The client now waits for the running VM before saving its SSH host key.
+- The firewall uses a set name that Ubuntu 22.04 accepts.
+- The gateway has its own Docker bridge with direct routing restricted to
+  the guest interface. The published port binds to host loopback only.
+  See [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/#direct-routing).
+
+## Checks on the L40
+
+- The guest built the restricted panel and closed the build window before
+  receiving the model key.
+- The GPU loaded the pinned weights. A fixed completion returned through
+  the private gateway and the panel saved the model profile.
+- The UI and setup page returned HTTP 200 through the local SSH tunnel.
+  PostgreSQL was ready. A test write returned HTTP 403.
+- A second `up` reused the instance, deadline and URL. The deletion timer
+  was active.
+
+The client didn't sign in or choose a password. Observing the active timer
+doesn't establish that the provider will delete an unattended VM. See the
+[remaining checks](../PLAN.md#verify-on-a-fresh-rental).
+
+## Run the local checks
+
+Run these from the repository root. They don't create a rental.
+
+| Command | Coverage |
+| --- | --- |
+| `make test` | Offline Rust tests, including configuration, SSH, rental identity and backup handling |
+| `make lint` | Rust formatting, Clippy and ShellCheck |
+| `bash tests/preview.sh` | The restricted HTTP handler, using Go without starting a server |
+| `make test-recovery` | Encryption, byte-for-byte recovery, PostgreSQL restore, company view and invalid archives |
+
+The [recovery test](../tests/recovery.sh) needs the [backup tools](installing.md#for-backups)
+and a cached `postgres:16` Docker image. It uses synthetic data, a disposable
+password and a container with networking disabled. It doesn't read Keychain.
+
+## Pinned code
+
+The [sandbox helpers](../host/sandbox.sh) come from
+[artex-sbx at 2dd88d5](https://github.com/atmos/artex-sbx/tree/2dd88d5f1d73fc279553d21c3f8c64dc93e01e19)
+under its [MIT license](../LICENSE.artex-sbx). The guest builds ARTEX v0.7.1
+at `6479ed70f339` with the [restricted HTTP handler](../host/panel-build).

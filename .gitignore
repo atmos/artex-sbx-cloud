@@ -1,0 +1,13 @@
+/target/
+.env
+.env.*
+config.toml
+*.pem
+*.key
+*.tgz
+*.tgz.gpg
+*.dump
+*.tar
+*.qcow2
+/state/
+.DS_Store

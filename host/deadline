@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Before setup, the client arms a timer on the rental. The host can then
+# request deletion at the fixed deadline even if the laptop disconnects.
+#
+#   deadline arm <epoch> <provider>   install or confirm the same fixed deadline
+#   deadline shorten <epoch>          also fire at this earlier time. A second timer beside
+#                                     the first, which is never touched: a shorten that goes
+#                                     wrong leaves the host exactly as protected as before
+#   deadline status                   when it fires
+#   deadline fire                     what the timer runs: ask the provider to destroy this
+#                                     instance, and power off if that does not work
+#
+# Vast.ai supplies CONTAINER_API_KEY and CONTAINER_ID in /etc/environment.
+# The key acts only on this instance. If deletion fails, the host powers
+# off and storage charges may continue. Confirm deletion with
+# artex-sbx-cloud status or the provider.
+set -euo pipefail
+unit="artex-cloud-deadline"
+early="artex-cloud-deadline-early"
+conf="${ARTEX_CLOUD_DEADLINE_CONF:-/etc/artex-cloud-deadline.env}"   # the overrides are for tests;
+unit_dir="${ARTEX_CLOUD_SYSTEMD_DIR:-/etc/systemd/system}"
+provider_env="${ARTEX_CLOUD_PROVIDER_ENV:-/etc/environment}"      # nothing on a host sets them
+die() { echo "deadline: $*" >&2; exit 1; }
+
+# A reboot during a write leaves the previous complete file in place.
+write_file() {
+  local dest="$1" tmp
+  tmp="$(sudo mktemp "$dest.XXXXXX")" || return 1
+  if sudo tee "$tmp" >/dev/null && sudo chmod 644 "$tmp" && sudo mv -f "$tmp" "$dest"; then
+    return 0
+  fi
+  sudo rm -f "$tmp"
+  return 1
+}
+
+install_timer() {
+  local name="$1" epoch="$2"
+  write_file "$unit_dir/$name.timer" <<EOF
+[Timer]
+OnCalendar=@$epoch
+AccuracySec=1s
+Persistent=true
+Unit=$unit.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable "$name.timer"
+  sudo systemctl restart "$name.timer"
+  sudo systemctl is-active --quiet "$name.timer"
+}
+
+cmd_arm() {
+  local epoch="${1:?usage: deadline arm <epoch> <provider>}" provider="${2:?usage: deadline arm <epoch> <provider>}"
+  local DEADLINE_EPOCH="" PROVIDER="" script
+  [[ "$epoch" =~ ^[0-9]+$ ]] || die "the deadline is a Unix time (got '$epoch')"
+  [[ "$provider" =~ ^[a-z]+$ ]] || die "invalid provider name"
+  if [[ -f "$conf" ]]; then
+    # shellcheck disable=SC1090
+    . "$conf"
+    [[ "$epoch" == "$DEADLINE_EPOCH" && "$provider" == "$PROVIDER" ]] || die "a different deadline is already recorded"
+    if [[ -f "$unit_dir/$unit.timer" ]] && systemctl is-enabled --quiet "$unit.timer" && systemctl is-active --quiet "$unit.timer"; then
+      return 0
+    fi
+  fi
+  (( epoch > $(date +%s) + 60 )) || die "the deadline must be more than a minute away"
+  if [[ ! -f "$conf" ]]; then
+    printf 'DEADLINE_EPOCH=%s\nPROVIDER=%s\n' "$epoch" "$provider" | write_file "$conf"
+  fi
+  script="$(readlink -f "$0")"
+  write_file "$unit_dir/$unit.service" <<EOF
+[Service]
+Type=oneshot
+ExecStart="$script" fire
+EOF
+  install_timer "$unit" "$epoch"
+  echo "deadline armed for $(date -u -d "@$epoch" +%FT%TZ) ($(( (epoch - $(date +%s)) / 60 )) minutes from now), provider $provider"
+}
+
+cmd_shorten() {
+  local epoch="${1:?usage: deadline shorten <epoch>}" DEADLINE_EPOCH="" PROVIDER="" EARLY_EPOCH=""
+  [[ "$epoch" =~ ^[0-9]+$ ]] || die "the deadline is a Unix time (got '$epoch')"
+  [[ -f "$conf" ]] || die "not armed; there is no deadline to bring forward"
+  # shellcheck disable=SC1090
+  . "$conf"
+  [[ "$DEADLINE_EPOCH" =~ ^[0-9]+$ ]] || die "$conf names no deadline"
+  (( epoch > $(date +%s) + 60 )) || die "the deadline must be more than a minute away"
+  if (( epoch >= ${EARLY_EPOCH:-$DEADLINE_EPOCH} )); then
+    echo "deadline stays at $(date -u -d "@${EARLY_EPOCH:-$DEADLINE_EPOCH}" +%FT%TZ): the time asked for is not earlier"
+    return 0
+  fi
+  install_timer "$early" "$epoch"
+  printf 'DEADLINE_EPOCH=%s\nPROVIDER=%s\nEARLY_EPOCH=%s\n' "$DEADLINE_EPOCH" "$PROVIDER" "$epoch" | write_file "$conf"
+  echo "deadline brought forward to $(date -u -d "@$epoch" +%FT%TZ) ($(( (epoch - $(date +%s)) / 60 )) minutes from now)"
+}
+
+cmd_status() {
+  [[ -f "$conf" ]] || { echo "not armed"; return 1; }
+  local EARLY_EPOCH=""
+  # shellcheck disable=SC1090
+  . "$conf"
+  echo "deadline=${EARLY_EPOCH:-$DEADLINE_EPOCH} provider=$PROVIDER timer=$(systemctl is-active "$unit.timer" 2>/dev/null || true)${EARLY_EPOCH:+ last_resort=$DEADLINE_EPOCH early_timer=$(systemctl is-active "$early.timer" 2>/dev/null || true)}"
+}
+
+cmd_fire() {
+  local provider="unknown" id key
+  # Nothing below may end this script before the poweroff on its last line: not a missing
+  # file, not a failed pipe. So no errexit here, and the poweroff runs on any exit too.
+  set +e
+  trap 'systemctl poweroff' EXIT
+  # shellcheck disable=SC1090
+  [[ -f "$conf" ]] && . "$conf" && provider="${PROVIDER:-unknown}"
+  logger -t artex-cloud-deadline "deadline reached; destroying this instance (provider $provider)" || true
+  if [[ "$provider" == "vast" ]]; then
+    # Read the two values without sourcing the file, which may hold unquoted values.
+    id="$(sed -n 's/^CONTAINER_ID=//p' "$provider_env" 2>/dev/null | tr -d '"' | head -1)"
+    key="$(sed -n 's/^CONTAINER_API_KEY=//p' "$provider_env" 2>/dev/null | tr -d '"' | head -1)"
+    if [[ -n "$id" && -n "$key" ]]; then
+      for _ in 1 2 3 4 5; do
+        # The key goes in through stdin as a curl config, never on the command line.
+        if printf 'header = "Authorization: Bearer %s"\n' "$key" \
+           | curl -fsS -m 30 -K - -X DELETE "https://console.vast.ai/api/v0/instances/${id#C.}/" >/dev/null; then
+          logger -t artex-cloud-deadline "provider accepted the destroy request" || true
+          sleep 120      # the provider takes the machine away; if it has not, fall through
+          break
+        fi
+        sleep 20
+      done
+    fi
+  fi
+  logger -t artex-cloud-deadline "still running; powering off" || true
+  trap - EXIT
+  systemctl poweroff
+}
+
+case "${1:-}" in
+  arm)    shift; cmd_arm "$@" ;;
+  shorten) shift; cmd_shorten "$@" ;;
+  status) cmd_status ;;
+  fire)   cmd_fire ;;
+  *)      sed -n '1d; /^#/!q; s/^# \{0,1\}//p' "$0" >&2; exit 1 ;;
+esac

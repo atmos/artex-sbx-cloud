@@ -1,0 +1,6 @@
+# Pins the toolchain so contributors and CI build with the Rust this project targets.
+# rustup reads this and installs the version + components on the first cargo invocation.
+# Bump the patch if your installed 1.100.x differs.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
