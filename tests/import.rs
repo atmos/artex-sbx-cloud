@@ -165,7 +165,7 @@ fn only_public_settings_are_copied_even_from_nested_tables() {
     let out = run(home, &["up", "--dry-run"]);
     assert!(out.status.success(), "{out:?}");
     let cost = String::from_utf8(out.stdout).unwrap();
-    assert!(cost.contains("$4.60") && cost.contains("2h"));
+    assert!(cost.contains("$20.70") && cost.contains("9h"), "{cost}");
 }
 
 #[test]
@@ -192,6 +192,7 @@ fn invalid_sources_produce_no_config_or_secret_echo() {
     for text in [
         example().replace("2.3", "nan"),
         example().replace("9h", "20m"),
+        example().replace("9h", "49h"),
         example().replace(&"ab".repeat(32), "placeholder"),
         example().replace("images/model.bin", "images/model.bin?sig=PRIVATE-SENTINEL"),
         example().replace("max_dph = 2.3", "max_dph = PRIVATE-SENTINEL"),
@@ -201,6 +202,18 @@ fn invalid_sources_produce_no_config_or_secret_echo() {
         assert!(!run(home, IMPORT).status.success());
         assert!(!home.join(DEST).exists());
     }
+}
+
+#[test]
+fn deadline_accepts_up_to_48_hours() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::write(home.join("source.toml"), example().replace("9h", "48h")).unwrap();
+    assert!(run(home, IMPORT).status.success());
+    let out = run(home, &["up", "--dry-run"]);
+    assert!(out.status.success(), "{out:?}");
+    let cost = String::from_utf8(out.stdout).unwrap();
+    assert!(cost.contains("$110.40"), "{cost}");
 }
 
 #[test]

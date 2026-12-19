@@ -10,7 +10,7 @@ account_id = ""  # 32 lowercase hex digits.
 bucket = ""
 
 [timeouts]
-instance_deadline = "2h"
+instance_deadline = "2h"  # At most "48h".
 signed_url = "1h"
 
 # Each key is a path within the bucket. Use the SHA-256 of the uploaded file.

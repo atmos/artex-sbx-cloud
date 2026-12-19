@@ -86,7 +86,7 @@ enum Action {
         #[arg(long)]
         yes: bool,
     },
-    /// Open or rent one UI-only preview, with a two-hour maximum.
+    /// Open or rent one UI-only preview: two hours by default, at most 48.
     Up {
         /// Show the limits and optional name count without contacting a provider.
         #[arg(long)]
@@ -119,8 +119,8 @@ fn summary(cfg: &Config) {
     println!(
         "Limits      ${:.2}/h for {} · up to ${:.2} compute for one rental, bandwidth extra",
         cfg.provider.max_dph,
-        duration::Dur(cfg.timeouts.instance_deadline.secs().min(7200)),
-        cfg.provider.max_dph * cfg.timeouts.instance_deadline.secs().min(7200) as f64 / 3600.0
+        cfg.timeouts.instance_deadline,
+        cfg.compute_ceiling()
     );
     println!("Artifacts   model, llama.cpp and LiteLLM pins are configured");
 }

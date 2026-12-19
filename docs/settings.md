@@ -57,10 +57,14 @@ of GPU memory and 64 GB of system memory. It requests 120 GB of disk.
 `max_dph` defaults to $2 per hour. Use `avoid_gpus` to exclude GPU names by
 case-insensitive substring.
 
+### Timeouts
+
 In `[timeouts]`, the template sets `instance_deadline = "2h"` and
-`signed_url = "1h"`. The preview caps the rental at two hours even with a
-longer configured deadline. Signed links must expire within the configured
-duration and seven days. Durations accept units such as `90m` or `1h30m`.
+`signed_url = "1h"`. You can raise `instance_deadline` to at most `48h`;
+longer values are rejected. The quote before each order covers the whole
+deadline, so 48 hours at the default $2 per hour can cost up to $96 in
+compute. Signed links must expire within the configured duration and seven
+days. Durations accept units such as `90m` or `1h30m`.
 
 ## Credentials
 

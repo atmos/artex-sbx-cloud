@@ -6,8 +6,9 @@ of your own [artex-sbx](https://github.com/atmos/artex-sbx) host on your Mac.
 
 ## Where this stands
 
-**This is a two-hour preview.** You can sign in and check the model under
-**System → LLM**. Task execution is disabled.
+**This is a preview.** You can sign in and check the model under
+**System → LLM**. Task execution is disabled. A rental lasts two hours
+by default, and you can [set it as long as 48 hours](docs/settings.md#timeouts).
 
 The UI and model worked on a Vast.ai L40 on December 14, 2026, after three
 fixes during setup. A fresh launch with all three fixes is still untested.

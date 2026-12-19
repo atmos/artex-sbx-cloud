@@ -8,6 +8,9 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// Longest rental the client will order. The template's default is two hours.
+pub const MAX_DEADLINE_SECS: u64 = 48 * 3600;
+
 #[derive(Serialize, Deserialize)]
 pub struct Config {
     pub model: String,
@@ -160,6 +163,10 @@ impl Config {
             "invalid instance deadline or cost limit"
         );
         ensure!(
+            time.instance_deadline.secs() <= MAX_DEADLINE_SECS,
+            "instance_deadline can be at most 48h"
+        );
+        ensure!(
             (1..=604800).contains(&time.signed_url.secs())
                 && time.signed_url <= time.instance_deadline,
             "signed_url must be positive and fit within the deadline and seven days"
@@ -292,4 +299,13 @@ pub fn init(source: Option<&Path>, dest: &Path) -> Result<bool> {
     tmp.persist_noclobber(dest)
         .context("cannot create cloud settings without overwriting a file")?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn template_defaults_to_two_hours() {
+        let text: toml::Table = include_str!("../config.example.toml").parse().unwrap();
+        assert_eq!(text["timeouts"]["instance_deadline"].as_str(), Some("2h"));
+    }
 }

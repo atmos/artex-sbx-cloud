@@ -3,7 +3,7 @@
 use crate::{
     cloud::{self, now, vast},
     company_view::CompanyNames,
-    config::Config,
+    config::{Config, MAX_DEADLINE_SECS},
     credentials::{self, Secret},
     remote::{self, Host},
 };
@@ -525,7 +525,7 @@ fn provider_ready(row: &Value) -> bool {
 }
 
 fn expiration(start: u64, configured: u64, cutoff: Option<u64>) -> u64 {
-    (start + configured.min(7200)).min(cutoff.unwrap_or(u64::MAX))
+    (start + configured.min(MAX_DEADLINE_SECS)).min(cutoff.unwrap_or(u64::MAX))
 }
 fn number(v: &Value) -> Option<f64> {
     v.as_f64().or_else(|| v.as_str()?.parse().ok())
@@ -620,8 +620,14 @@ mod tests {
     }
     #[test]
     fn original_cutoff_is_never_extended() {
-        assert_eq!(expiration(500, 32400, None), 7700);
+        assert_eq!(expiration(500, 7200, None), 7700);
         assert_eq!(expiration(700, 32400, Some(7700)), 7700);
         assert_eq!(expiration(700, 300, Some(7700)), 1000);
+    }
+    #[test]
+    fn rentals_run_as_configured_up_to_48_hours() {
+        assert_eq!(expiration(500, 32400, None), 32900);
+        assert_eq!(expiration(0, MAX_DEADLINE_SECS, None), 172800);
+        assert_eq!(expiration(0, MAX_DEADLINE_SECS + 3600, None), 172800);
     }
 }

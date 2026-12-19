@@ -24,9 +24,9 @@ quoted compute cost before asking for confirmation. **Transfer costs extra.**
 
 - `--max-spend 3` rejects a compute quote above $3. It won't shorten the
   rental to meet that budget. `--yes` skips the question and requires a cap.
-- `--until` takes an earlier cutoff in Unix seconds. The default is the
-  shorter of the configured deadline and two hours. At least five minutes
-  must remain when you approve the order.
+- `--until` takes an earlier cutoff in Unix seconds. Without it the rental
+  runs for the configured deadline, two hours by default and at most 48.
+  At least five minutes must remain when you approve the order.
 - `--avoid-gpu` excludes offers whose GPU name contains the supplied text.
 
 These options apply to a new order. Reconnecting preserves the original
