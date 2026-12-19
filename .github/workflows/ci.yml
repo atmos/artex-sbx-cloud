@@ -1,0 +1,64 @@
+name: CI
+
+# Hardening:
+# - Third-party code is pinned to exact commits or checksums, never to
+#   movable tags. Update a pin by resolving the new release yourself.
+# - No cache: nothing from an earlier run can influence this one.
+# - Read-only token, not persisted to disk. No secrets are used.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Match the ShellCheck used locally so lint results agree.
+  SHELLCHECK_VERSION: v0.11.0
+  SHELLCHECK_SHA256: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+
+jobs:
+  check:
+    # The client targets macOS (Keychain, system OpenSSH), so test where it runs.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install ShellCheck (checksum verified)
+        run: |
+          test "$(uname -m)" = arm64 || { echo "expected an arm64 runner"; exit 1; }
+          name="shellcheck-${SHELLCHECK_VERSION}.darwin.aarch64.tar.xz"
+          dir="$RUNNER_TEMP/shellcheck"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' -o "$dir/$name" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${name}"
+          echo "${SHELLCHECK_SHA256}  $dir/$name" | shasum -a 256 -c -
+          tar -xJf "$dir/$name" -C "$dir"
+          echo "$dir/shellcheck-${SHELLCHECK_VERSION}" >> "$GITHUB_PATH"
+
+      # rustup verifies the toolchain pinned in rust-toolchain.toml.
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install || rustup show
+          cargo --version
+          shellcheck --version
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test
+
+      - name: Release build
+        run: make build
