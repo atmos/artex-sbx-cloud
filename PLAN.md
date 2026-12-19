@@ -41,6 +41,22 @@ and that no setup token appears in logs.
   reconnect. Check the timer before disconnecting the Mac.
 - Test explicit destruction and unattended expiry on separate rentals.
   Confirm removal and temporary key cleanup with the provider in each case.
+- Run one rental longer than two hours, ideally close to the 48-hour limit.
+  Watch the model server, disk use and tunnel reconnects over that time,
+  and confirm the deletion timer still fires at the configured deadline.
+
+## Before the first full release
+
+`v0.1.1-preview` is tagged. To drop the preview label:
+
+- Finish [verify on a fresh rental](#verify-on-a-fresh-rental), including
+  the long rental, and record the results in
+  [what was tested](docs/what-was-tested.md).
+- Decide whether to move the pinned ARTEX build from v0.7.1 to v0.7.2,
+  which atmos.org lists for artex-sbx, and update the artex-sbx pin to match.
+- Add a page or line for artex-sbx-cloud on atmos.org.
+- Bump the version in `Cargo.toml`, tag it, and create a GitHub release.
+  Optionally attach a prebuilt Mac binary so users don't need Rust.
 
 ## Possible changes to artex-sbx
 
