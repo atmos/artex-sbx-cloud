@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Vendored artex-sbx 2dd88d5. Only the guest, firewall, tunnel and panel
-# helpers needed by the verification environment. See LICENSE.artex-sbx.
+# helpers needed by the verification environment. MIT, see LICENSE.
 # shellcheck disable=SC2016,SC2034
 set -euo pipefail
 

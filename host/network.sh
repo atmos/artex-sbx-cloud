@@ -106,7 +106,7 @@ network_request() {
   esac
 }
 
-# Adapted from artex-sbx's G_REACH and cmd_allow_list (LICENSE.artex-sbx).
+# Adapted from artex-sbx's G_REACH and cmd_allow_list (MIT, see LICENSE).
 # Probe from inside the guest, then require one ordered response per target.
 G_REACH='python3 - "$@" <<"PYEOF"
 import concurrent.futures, socket, sys

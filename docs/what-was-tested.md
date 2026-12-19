@@ -57,5 +57,5 @@ password and a container with networking disabled. It doesn't read Keychain.
 
 The [sandbox helpers](../host/sandbox.sh) come from
 [artex-sbx at 2dd88d5](https://github.com/atmos/artex-sbx/tree/2dd88d5f1d73fc279553d21c3f8c64dc93e01e19)
-under its [MIT license](../LICENSE.artex-sbx). The guest builds ARTEX v0.7.1
+under the same [MIT license](../LICENSE) and author. The guest builds ARTEX v0.7.1
 at `6479ed70f339` with the [restricted HTTP handler](../host/panel-build).
