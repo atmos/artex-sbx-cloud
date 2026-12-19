@@ -35,8 +35,8 @@ and that no setup token appears in logs.
 
 ## Verify on a fresh rental
 
-- Launch with the packaged fixes and no manual edits. Record startup time,
-  peak disk use, quoted price and actual cost.
+- Launch ARTEX v0.7.2 with the packaged fixes and no manual edits. Record
+  startup time, peak disk use, quoted price and actual cost.
 - Confirm model readiness, a fixed completion, the restricted UI and a
   reconnect. Check the timer before disconnecting the Mac.
 - Test explicit destruction and unattended expiry on separate rentals.
@@ -52,8 +52,6 @@ and that no setup token appears in logs.
 - Finish [verify on a fresh rental](#verify-on-a-fresh-rental), including
   the long rental, and record the results in
   [what was tested](docs/what-was-tested.md).
-- Decide whether to move the pinned ARTEX build from v0.7.1 to v0.7.2,
-  which atmos.org lists for artex-sbx, and update the artex-sbx pin to match.
 - Add a page or line for artex-sbx-cloud on atmos.org.
 - Bump the version in `Cargo.toml`, tag it, and create a GitHub release.
   Optionally attach a prebuilt Mac binary so users don't need Rust.

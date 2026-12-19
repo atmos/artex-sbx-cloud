@@ -62,11 +62,12 @@ IDs contain the source UTC timestamp and a digest prefix. `latest` uses the
 time of the backup, regardless of import order. If two snapshots share the
 latest timestamp, use an explicit ID from `backups`.
 
-Verification checks the nested format-1 archives, pinned ARTEX v0.7.1
-revision, data directory, key format, gzip integrity and readability of the
-PostgreSQL dump. It rejects links, special files and archives over 128 GiB.
-It never executes dump SQL. Only a restore rehearsal on a trusted system
-can establish that the key matches the database and ARTEX starts.
+Verification checks the nested format-1 archives, the ARTEX release
+(v0.7.1 or v0.7.2) and its pinned revision, data directory, key format,
+gzip integrity and readability of the PostgreSQL dump. It rejects links,
+special files and archives over 128 GiB. It never executes dump SQL. Only
+a restore rehearsal on a trusted system can establish that the key matches
+the database and ARTEX starts.
 
 ## Recover the archive
 

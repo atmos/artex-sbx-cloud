@@ -39,10 +39,10 @@ printf 'NOT-TO-BE-PRINTED\n' > "$tmp/outer/artex.env"
 docker exec "$db" pg_dump -U postgres -Fc --no-owner --no-privileges original > "$tmp/inner/db.dump"
 cat >"$tmp/outer/MANIFEST" <<'MANIFEST'
 format=1
-artex-sbx=0.2.0
+artex-sbx=0.2.1
 made_by=artex-sbx
-artex_ref=v0.7.1
-artex_commit=6479ed70f339057118e32b93df238850eed658b7
+artex_ref=v0.7.2
+artex_commit=1418228fc374b9df6bcb2fa1dded695571bf7ceb
 created=20261214T230000Z
 mode=cold
 MANIFEST
@@ -52,7 +52,7 @@ created=2026-12-14T23:00:00Z
 mode=cold
 arch=x86_64
 postgres=16
-artex_ref=v0.7.1
+artex_ref=v0.7.2
 MANIFEST
 pack() {
   tar -C "$tmp/files" -cf "$tmp/inner/files.tar" data keys skills

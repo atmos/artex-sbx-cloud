@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vendored artex-sbx 2dd88d5. Only the guest, firewall, tunnel and panel
+# Vendored artex-sbx e825c3a (0.2.1). Only the guest, firewall, tunnel and panel
 # helpers needed by the verification environment. MIT, see LICENSE.
 # shellcheck disable=SC2016,SC2034
 set -euo pipefail
@@ -26,8 +26,8 @@ fi
 
 # The one ARTEX this runs: the tag, and the commit that tag has to be.
 ARTEX_REPO="${ARTEX_SBX_REPO:-https://github.com/BaaRai/ARTEX}"
-ARTEX_REF="v0.7.1"
-ARTEX_COMMIT="6479ed70f339057118e32b93df238850eed658b7"
+ARTEX_REF="v0.7.2"
+ARTEX_COMMIT="1418228fc374b9df6bcb2fa1dded695571bf7ceb"
 
 NAME="artex-sandbox"                            # the guest, as QEMU and the guest itself name it
 GUEST_USER="artex"
@@ -362,7 +362,7 @@ done
 echo "done=yes"
 '
 
-# The model in .env, saved as an LLM profile named artex.env. ARTEX v0.7.1 runs tasks on
+# The model in .env, saved as an LLM profile named artex.env. ARTEX v0.7.2 runs tasks on
 # a model that is only in its environment, but its web UI (System, LLM) lists profiles
 # and nothing else, so there the model looks unset. The row is written when it is
 # missing, or when the model in .env is not the one written last; a profile edited in

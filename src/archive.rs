@@ -12,10 +12,15 @@ use std::{
 };
 use tar::Archive;
 
-const REVISION: &str = "6479ed70f339057118e32b93df238850eed658b7";
+/// ARTEX releases whose backups this client accepts, with the commit each tag must be.
+const RELEASES: [(&str, &str); 2] = [
+    ("v0.7.1", "6479ed70f339057118e32b93df238850eed658b7"),
+    ("v0.7.2", "1418228fc374b9df6bcb2fa1dded695571bf7ceb"),
+];
 pub const MAX_BYTES: u64 = 128 << 30;
 
 pub struct Info {
+    pub artex: &'static str,
     pub created: String,
     pub cold: bool,
     pub db: File,
@@ -25,7 +30,8 @@ pub struct Info {
 impl Info {
     pub fn describe(&self) -> Result<()> {
         println!(
-            "ARTEX v0.7.1 · {} · {} · {} bytes of PostgreSQL data · {} files",
+            "ARTEX {} · {} · {} · {} bytes of PostgreSQL data · {} files",
+            self.artex,
             self.created,
             if self.cold { "cold" } else { "hot" },
             self.db.metadata()?.len(),
@@ -54,7 +60,13 @@ pub fn pg_restore() -> Result<Command> {
     Ok(cmd)
 }
 
-fn manifest(mut input: impl Read) -> Result<(String, bool)> {
+struct Manifest {
+    artex: &'static str,
+    created: String,
+    cold: bool,
+}
+
+fn manifest(mut input: impl Read) -> Result<Manifest> {
     let mut text = String::new();
     input.by_ref().take(8193).read_to_string(&mut text)?;
     ensure!(text.len() <= 8192, "oversized manifest");
@@ -67,10 +79,10 @@ fn manifest(mut input: impl Read) -> Result<(String, bool)> {
         );
     }
     ensure!(fields.get("format") == Some(&"1"), "expected format 1");
-    ensure!(
-        fields.get("artex_ref") == Some(&"v0.7.1"),
-        "expected ARTEX v0.7.1"
-    );
+    let (artex, revision) = RELEASES
+        .into_iter()
+        .find(|(tag, _)| fields.get("artex_ref") == Some(tag))
+        .context("expected ARTEX v0.7.1 or v0.7.2")?;
     let mode = match fields.get("mode").copied() {
         Some("cold") => true,
         Some("hot") => false,
@@ -79,7 +91,7 @@ fn manifest(mut input: impl Read) -> Result<(String, bool)> {
     let created = fields.get("created").context("missing backup timestamp")?;
     let outer = fields.get("artex_commit");
     if let Some(commit) = outer {
-        ensure!(*commit == REVISION, "unexpected ARTEX commit");
+        ensure!(*commit == revision, "unexpected ARTEX commit");
     }
     let timestamp = if outer.is_some() {
         "00000000T000000Z"
@@ -98,7 +110,11 @@ fn manifest(mut input: impl Read) -> Result<(String, bool)> {
                 }),
         "invalid backup timestamp"
     );
-    Ok((created.to_string(), mode))
+    Ok(Manifest {
+        artex,
+        created: created.to_string(),
+        cold: mode,
+    })
 }
 
 // tar stops at the first zero block. Consume the rest to check the gzip
@@ -171,14 +187,14 @@ fn part<R: Read>(entry: &tar::Entry<'_, R>, seen: &mut HashSet<String>) -> Resul
     Ok(name)
 }
 
-fn inner(input: impl Read) -> Result<(bool, File, u64)> {
+fn inner(input: impl Read) -> Result<(Manifest, File, u64)> {
     let mut tar = Archive::new(input);
-    let (mut cold, mut db, mut files) = (None, None, None);
+    let (mut meta, mut db, mut files) = (None, None, None);
     let mut seen = HashSet::new();
     for entry in tar.entries()? {
         let mut entry = entry?;
         match part(&entry, &mut seen)?.as_str() {
-            "MANIFEST" => cold = Some(manifest(entry)?.1),
+            "MANIFEST" => meta = Some(manifest(entry)?),
             "db.dump" => {
                 let mut dump = tempfile::tempfile()?;
                 ensure!(
@@ -194,7 +210,7 @@ fn inner(input: impl Read) -> Result<(bool, File, u64)> {
     }
     finish(tar)?;
     Ok((
-        cold.context("missing inner manifest")?,
+        meta.context("missing inner manifest")?,
         db.context("missing db.dump")?,
         files.context("missing files.tar")?,
     ))
@@ -216,10 +232,15 @@ pub fn inspect(input: impl Read) -> Result<Info> {
     }
     finish(tar)?;
     ensure!(limited.limit() > 0, "backup exceeds 128 GiB uncompressed");
-    let (created, cold) = outer.context("missing outer manifest")?;
+    let Manifest {
+        artex,
+        created,
+        cold,
+    } = outer.context("missing outer manifest")?;
     ensure!(created.len() == 16, "missing ARTEX revision");
-    let (inner_cold, mut db, files) = contents.context("missing artex.tar")?;
-    ensure!(inner_cold == cold, "inconsistent backup mode");
+    let (inner, mut db, files) = contents.context("missing artex.tar")?;
+    ensure!(inner.cold == cold, "inconsistent backup mode");
+    ensure!(inner.artex == artex, "inconsistent ARTEX version");
     let mut header = [0; 5];
     db.read_exact(&mut header)?;
     ensure!(&header == b"PGDMP", "expected a PostgreSQL custom dump");
@@ -235,9 +256,41 @@ pub fn inspect(input: impl Read) -> Result<Info> {
     );
     db.rewind()?;
     Ok(Info {
+        artex,
         created,
         cold,
         db,
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outer(tag: &str, commit: &str) -> String {
+        format!(
+            "format=1\nartex_ref={tag}\nartex_commit={commit}\ncreated=20261214T230000Z\nmode=cold\n"
+        )
+    }
+
+    #[test]
+    fn accepts_each_known_release_with_its_own_commit() {
+        for (tag, commit) in RELEASES {
+            let m = manifest(outer(tag, commit).as_bytes()).unwrap();
+            assert_eq!(m.artex, tag);
+            assert!(m.cold);
+        }
+        let inner = "format=1\ncreated=2026-12-14T23:00:00Z\nmode=hot\nartex_ref=v0.7.2\n";
+        assert_eq!(manifest(inner.as_bytes()).unwrap().artex, "v0.7.2");
+    }
+
+    #[test]
+    fn rejects_unknown_releases_and_mismatched_commits() {
+        let (_, old) = RELEASES[0];
+        let (_, new) = RELEASES[1];
+        assert!(manifest(outer("v0.7.2", old).as_bytes()).is_err());
+        assert!(manifest(outer("v0.7.1", new).as_bytes()).is_err());
+        assert!(manifest(outer("v0.7.3", new).as_bytes()).is_err());
+    }
 }

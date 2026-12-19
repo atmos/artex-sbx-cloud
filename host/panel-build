@@ -4,7 +4,7 @@
 # web export and Go build stages. This panel has no runner or worker image.
 set -euo pipefail
 cd "$HOME/artex"
-test "$(git rev-parse HEAD)" = "6479ed70f339057118e32b93df238850eed658b7"
+test "$(git rev-parse HEAD)" = "1418228fc374b9df6bcb2fa1dded695571bf7ceb"
 python3 - <<'PY'
 from pathlib import Path
 p=Path("cmd/artex/main.go")
@@ -26,7 +26,7 @@ func preview(next http.Handler) http.Handler {
         allow := r.Method == "GET" || r.Method == "HEAD"
         if r.Method == "POST" {
             switch p {
-            case "/api/auth/init", "/api/auth/login", "/api/auth/change-password", "/api/llm/test", "/api/llm/models":
+            case "/api/auth/init", "/api/auth/login", "/api/auth/logout", "/api/auth/change-password", "/api/llm/test", "/api/llm/models":
                 allow = true
             }
         }
@@ -101,5 +101,5 @@ volumes:
 YAML
 sudo -n docker compose pull -q postgres
 sudo -n docker build --build-arg TARGETOS=linux --build-arg TARGETARCH=amd64 \
-  --build-arg ARTEX_VERSION=v0.7.1-preview --build-arg "ARTEX_REVISION=$(git rev-parse HEAD)" \
+  --build-arg ARTEX_VERSION=v0.7.2-preview --build-arg "ARTEX_REVISION=$(git rev-parse HEAD)" \
   -f Preview.Dockerfile -t artex:preview .
