@@ -144,6 +144,17 @@ before trying again. The client stores the order in
 `~/.local/state/artex-sbx-cloud/active.json`. Keep that file until you've
 confirmed what happened to the order.
 
+### If the VM never boots
+
+Some machines accept an order but never start the VM. `up` deletes the
+instance when Vast.ai reports it as `exited`, or after four minutes without
+SSH. It then skips that machine for 24 hours, so running `up` again
+gets a different one. The quote shows the machine number.
+
+The list is in `~/.local/state/artex-sbx-cloud/failed-machines.json`. Delete
+the file to allow those machines again. To skip a whole GPU type, use
+`--avoid-gpu`.
+
 ## End the rental
 
 ```sh

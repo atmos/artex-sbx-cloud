@@ -6,6 +6,7 @@ mod config;
 mod connections;
 mod credentials;
 mod duration;
+mod machines;
 mod network;
 mod r2;
 mod remote;
@@ -180,7 +181,7 @@ fn main() -> Result<()> {
             println!("Config      {}", path.display());
             summary(&cfg);
             if online {
-                cloud::preflight(&cfg)?;
+                cloud::preflight(&cfg, &rental::Store::open()?.failed_machines()?)?;
             } else {
                 credentials::doctor()?;
             }

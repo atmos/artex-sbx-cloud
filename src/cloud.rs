@@ -2,7 +2,7 @@
 use crate::{
     config::{Artifact, Config, Provider},
     credentials::{self, Secret},
-    r2,
+    machines, r2,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -209,10 +209,14 @@ pub fn gpu(offer: &Value) -> String {
     }
 }
 
-pub fn preflight(cfg: &Config) -> Result<()> {
+pub fn preflight(cfg: &Config, failed: &machines::Failed) -> Result<()> {
     let key = credentials::read(0)?;
-    let offers = offers(&key, &cfg.provider)?;
+    let mut offers = offers(&key, &cfg.provider)?;
+    let skipped = machines::skip(&mut offers, failed);
     println!("Vast.ai     {} matching offers", offers.len());
+    if skipped > 0 {
+        println!("Skipped     {skipped} more on machines that recently failed to boot");
+    }
     if let Some(o) = offers.first() {
         println!(
             "Best price  {} at ${:.2}/h",

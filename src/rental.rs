@@ -6,6 +6,7 @@ use crate::{
     config::{Config, MAX_DEADLINE_SECS},
     connections,
     credentials::{self, Secret},
+    machines,
     remote::{self, Host},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -26,6 +27,9 @@ pub struct Job {
     pub label: String,
     id: Option<u64>,
     key_id: Option<u64>,
+    /// Missing on older rentals, or when the offer didn't name its machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine: Option<u64>,
     pub deadline: u64,
     rate: f64,
     ip: Option<Ipv4Addr>,
@@ -75,6 +79,20 @@ impl Store {
             .open(base.join("lock"))?;
 
         Ok(Self { base, lock })
+    }
+    pub fn failed_machines(&self) -> Result<machines::Failed> {
+        machines::load(&self.base)
+    }
+    /// Skip this machine on the next order. Failure is only reported, so it
+    /// cannot get in the way of deleting the instance.
+    fn remember_failure(&self, job: &Job) {
+        let Some(machine) = job.machine else { return };
+        match machines::remember(&self.base, machine) {
+            Ok(()) => eprintln!(
+                "Machine {machine} failed to boot. Orders skip it for 24 hours, so you can run up again."
+            ),
+            Err(e) => eprintln!("Machine {machine} failed to boot but was not saved: {e:#}"),
+        }
     }
     fn path(&self) -> PathBuf {
         self.base.join("active.json")
@@ -448,8 +466,21 @@ impl Store {
         let credit = vast(&key, "GET", "/api/v0/users/current/", None)?;
         let available =
             number(&credit["credit"]).context("provider did not report available credit")?;
-        let offers = cloud::offers(&key, &cfg.provider)?;
-        let selected = offers.first().context("no eligible Vast VM")?;
+        let mut offers = cloud::offers(&key, &cfg.provider)?;
+        let skipped = machines::skip(&mut offers, &self.failed_machines()?);
+        if skipped > 0 {
+            println!("Skipped      {skipped} offers on machines that recently failed to boot");
+        }
+        let selected = offers.first().with_context(|| {
+            if skipped > 0 {
+                format!(
+                    "no other eligible Vast VM. To retry the skipped machines, delete {}",
+                    machines::path(&self.base).display()
+                )
+            } else {
+                "no eligible Vast VM".into()
+            }
+        })?;
         let rate = selected["dph_total"].as_f64().context("invalid quote")?;
         let cost = rate * max_seconds as f64 / 3600.;
         ensure!(
@@ -457,7 +488,12 @@ impl Store {
             "quote exceeds the budget or available credit"
         );
         let offer = selected["id"].as_u64().context("missing offer id")?;
-        println!("GPU          {}", cloud::gpu(selected));
+        let machine = selected["machine_id"].as_u64();
+        println!(
+            "GPU          {}{}",
+            cloud::gpu(selected),
+            machine.map_or(String::new(), |id| format!(" · machine {id}"))
+        );
         println!(
             "One UI-only instance at ${rate:.2}/h for up to {} minutes. Compute up to ${cost:.2}, transfer extra.",
             max_seconds / 60
@@ -478,6 +514,7 @@ impl Store {
             id: None,
             rate,
             key_id: None,
+            machine,
             ip: None,
             port: None,
             local_port: None,
@@ -545,9 +582,19 @@ impl Store {
         secret: &Secret,
     ) -> Result<()> {
         let until = (now() + 240).min(job.deadline.saturating_sub(120));
+        let mut exits = 0;
         let host = loop {
-            ensure!(now() < until, "SSH did not become ready");
+            if now() >= until {
+                self.remember_failure(job);
+                bail!("SSH did not become ready");
+            }
             if let Some(row) = lookup(key, job)? {
+                // Look twice, in case the provider is still updating the status.
+                exits = if exited(&row) { exits + 1 } else { 0 };
+                if exits >= 2 {
+                    self.remember_failure(job);
+                    bail!("the VM exited before it finished booting");
+                }
                 // A Vast KVM host can answer on its mapped port before the VM
                 // finishes generating its own host key. Never pin that early key.
                 if !provider_ready(&row) {
@@ -596,6 +643,11 @@ impl Store {
 
 fn provider_ready(row: &Value) -> bool {
     row["actual_status"] == "running" && row["intended_status"] != "stopped"
+}
+
+/// The provider gave up on the VM. It never starts again by itself.
+fn exited(row: &Value) -> bool {
+    row["actual_status"] == "exited"
 }
 
 fn expiration(start: u64, configured: u64, cutoff: Option<u64>) -> u64 {
@@ -678,6 +730,25 @@ mod tests {
         assert!(provider_ready(
             &json!({"actual_status":"running","intended_status":"running"})
         ));
+    }
+    #[test]
+    fn only_an_exited_vm_ends_the_wait_early() {
+        assert!(exited(&json!({"actual_status":"exited"})));
+        for status in [
+            json!("created"),
+            json!("loading"),
+            json!("running"),
+            json!(null),
+        ] {
+            assert!(!exited(&json!({"actual_status":status})));
+        }
+    }
+    #[test]
+    fn jobs_from_older_clients_still_load() {
+        let old = json!({"label":"a","id":1,"key_id":null,"deadline":1,"rate":1.0,"ip":null,
+            "port":null,"local_port":null,"armed":false,"started":false});
+        let job: Job = serde_json::from_value(old).unwrap();
+        assert_eq!(job.machine, None);
     }
     #[test]
     fn mismatched_ownership_or_incomplete_replies_fail_closed() {
