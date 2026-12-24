@@ -194,24 +194,47 @@ pub fn offers(key: &Secret, p: &Provider) -> Result<Vec<Value>> {
     Ok(offers)
 }
 
+/// GPU name and memory from an offer, safe to print. Vast.ai reports MB.
+pub fn gpu(offer: &Value) -> String {
+    let name = offer["gpu_name"]
+        .as_str()
+        .unwrap_or("unknown GPU")
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(48)
+        .collect::<String>();
+    match offer["gpu_ram"].as_f64() {
+        Some(mb) => format!("{name}, {:.0} GB VRAM", mb / 1000.0),
+        None => format!("{name}, VRAM not reported"),
+    }
+}
+
 pub fn preflight(cfg: &Config) -> Result<()> {
     let key = credentials::read(0)?;
     let offers = offers(&key, &cfg.provider)?;
     println!("Vast.ai     {} matching offers", offers.len());
     if let Some(o) = offers.first() {
-        let gpu = o["gpu_name"]
-            .as_str()
-            .unwrap()
-            .chars()
-            .filter(|c| c.is_ascii_graphic() || *c == ' ')
-            .take(48)
-            .collect::<String>();
         println!(
-            "Best price  {gpu} at ${:.3}/h",
+            "Best price  {} at ${:.3}/h",
+            gpu(o),
             o["dph_total"].as_f64().unwrap()
         );
     }
     objects(cfg, &credentials::read(1)?, &credentials::read(2)?)?;
     println!("No rental created.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_show_gpu_name_and_memory() {
+        assert_eq!(
+            gpu(&json!({"gpu_name":"L40\u{1b}","gpu_ram":46068})),
+            "L40, 46 GB VRAM"
+        );
+        assert_eq!(gpu(&json!({"gpu_name":"L40"})), "L40, VRAM not reported");
+    }
 }

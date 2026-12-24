@@ -385,6 +385,7 @@ impl Store {
             "quote exceeds the budget or available credit"
         );
         let offer = selected["id"].as_u64().context("missing offer id")?;
+        println!("GPU          {}", cloud::gpu(selected));
         println!(
             "One UI-only instance at ${rate:.4}/h for up to {} minutes. Compute up to ${cost:.3}, transfer extra.",
             max_seconds / 60
