@@ -297,7 +297,20 @@ sudo -n systemctl restart systemd-resolved || fail "could not restart the resolv
 for try in 1 2 3 4 5; do getent hosts archive.ubuntu.com >/dev/null && exit 0; sleep 3; done
 fail "the guest cannot resolve archive.ubuntu.com with the window open: nothing it sends gets through the firewall"
 '
-G_DNS_CLOSE='conf=/etc/systemd/resolved.conf.d/zz-artex-sandbox-build.conf
+# Sets the guest's clock while the window is open. A build does not need it to work: if
+# nothing answers, it goes on with the clock the guest booted with.
+G_TIME_SYNC='sudo -n systemctl enable --now systemd-timesyncd >/dev/null 2>&1
+sudo -n systemctl restart systemd-timesyncd || { echo "    note: could not start time sync in the guest"; exit 0; }
+for try in $(seq 30); do
+  [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ] || { echo "    the guest clock is synced"; exit 0; }
+  sleep 1
+done
+echo "    note: no time server answered; the guest keeps the clock it booted with"
+'
+# Time sync goes off with the window: its servers are out of reach from then on, and its
+# retries would fill the log of blocked connections.
+G_WINDOW_CLOSE='sudo -n systemctl disable --now systemd-timesyncd >/dev/null 2>&1
+conf=/etc/systemd/resolved.conf.d/zz-artex-sandbox-build.conf
 if sudo -n test -e "$conf"; then sudo -n rm -f "$conf"; sudo -n systemctl restart systemd-resolved; fi
 true
 '
@@ -583,8 +596,8 @@ budget_limit() { # budget_limit <MB an hour>
   echo "limit rate over $rate bytes/second burst $burst bytes"
 }
 # The table, whole, from the allow-list. closed: the allow-list and nothing else.
-# build: also DNS at the build servers and the public web on 80 and 443, for as long as
-# the tap is in the set `window`. The element has a timeout: the kernel takes it out
+# build: also DNS at the build servers, the public web on 80 and 443 and time servers on
+# UDP 123, for as long as the tap is in the set `window`. The element has a timeout: the kernel takes it out
 # then, with or without this script. A second argument is when a window that is
 # already open ends (seconds since 1970): the table is written again without moving it.
 write_policy() {
@@ -683,6 +696,7 @@ write_policy() {
     echo "    ip daddr . tcp dport @allowed goto sent"
     echo "    iifname @sbx_build_window ip daddr @dns meta l4proto { tcp, udp } th dport 53 goto sent"
     echo "    iifname @sbx_build_window fib daddr type != local ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } tcp dport { 80, 443 } goto sent"
+    echo "    iifname @sbx_build_window fib daddr type != local ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } udp dport 123 goto sent"
     echo "    goto denied"
     echo "  }"
     echo "  # The log has a rate of its own, so a flood cannot fill the host's disk. What is"
@@ -1000,7 +1014,7 @@ stop_guest() {
 
 WINDOW=closed
 open_window() {
-  step "opening the firewall for the build: DNS at $BUILD_DNS and the public web, for $BUILD_MINUTES minutes at most"
+  step "opening the firewall for the build: DNS at $BUILD_DNS, the public web and time servers, for $BUILD_MINUTES minutes at most"
   WINDOW=open
   trap 'close_window' EXIT
   trap 'exit 130' INT TERM
@@ -1008,6 +1022,7 @@ open_window() {
   load_rules
   hold_sudo
   guest_run "$G_DNS_OPEN" "$BUILD_DNS" || die "the guest has no way out with the window open"
+  guest_run "$G_TIME_SYNC" || warn "could not sync the guest's clock"
 }
 close_window() {
   [ "$WINDOW" = open ] || return 0
@@ -1016,11 +1031,11 @@ close_window() {
   drop_sudo
   write_policy closed
   if ! root nft -f "$RULES"; then
-    guest_run "$G_DNS_CLOSE" >/dev/null 2>&1 || true
+    guest_run "$G_WINDOW_CLOSE" >/dev/null 2>&1 || true
     die "could not close the build window. ARTEX will stay stopped. Run $CTL network-allow-list apply or wait for the kernel timeout before trying again."
   fi
   step "the firewall is closed again"
-  guest_run "$G_DNS_CLOSE" >/dev/null 2>&1 || true
+  guest_run "$G_WINDOW_CLOSE" >/dev/null 2>&1 || true
 }
 
 push_env() { # says env=changed or env=same

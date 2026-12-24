@@ -110,6 +110,8 @@ started, so they include downloads made while the panel was built.
 - `allowed` means the firewall let it through, not that the other end
   answered. A blocked program that keeps trying makes several lines.
 - Lines have addresses and ports, not names or contents.
+- The guest syncs its clock over UDP 123 during the build. Time sync is turned
+  off when the build window closes.
 - Logging is limited to 50 allowed connections and 10 blocked packets a
   second after an initial burst. Traffic over a sending limit isn't logged.
   `al show` has the counters.

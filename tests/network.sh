@@ -99,7 +99,13 @@ reject() {
 
 init_state
 printf '%s\thttp://%s\tprivate-model\n' "$GATEWAY" "$GATEWAY" >"$ALLOW_LIST"
+# Time servers are reachable through the build window only, never on private addresses.
+write_policy build
+grep 'udp dport 123' "$RULES" | grep -F 'iifname @sbx_build_window' | grep -Fq '10.0.0.0/8'
+[[ "$(grep -c 'udp dport 123' "$RULES")" == 1 ]]
+grep -Fq 'elements = { "artex0" timeout' "$RULES"
 write_policy closed
+if grep -Fq 'elements = { "artex0" timeout' "$RULES"; then echo "closed policy opens the build window"; exit 1; fi
 nft -f "$RULES"
 echo initial >approved
 echo ready >stage
