@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Vendored artex-sbx e825c3a (0.2.1). Only the guest, firewall, tunnel and panel
+# Vendored artex-sbx 4dacd18 (0.2.2). Only the guest, firewall, tunnel and panel
 # helpers needed by the verification environment. MIT, see LICENSE.
 # shellcheck disable=SC2016,SC2034
 set -euo pipefail
 
-CTL_VERSION="0.2.0"
+CTL_VERSION="0.2.2"
 CTL="artex-sbx"
 
 # ---- where things are ---------------------------------------------------------
@@ -14,8 +14,8 @@ while [ -L "$self" ]; do
   case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
 done
 HOME_DIR="$(cd "$(dirname "$self")/.." && pwd)"
-# The state folder (allow-list, artex.env, the guest's disk, backups, ...):
-# ARTEX_SBX_STATE, else the state/ of a git checkout that has one, else a folder of
+# The state directory (allow-list, artex.env, the guest's disk, backups, ...):
+# ARTEX_SBX_STATE, else the state/ of a git checkout that has one, else a directory of
 # its own in the user's state directory, so an install that is replaced on upgrade
 # or a clone that is cleaned or deleted takes none of it along. The checkout test
 # matters: for a copy in ~/.local/bin, "../state" is ~/.local/state itself.
@@ -177,14 +177,37 @@ need_tools() {
        Arch:            sudo pacman -S qemu-base nftables iproute2 openssh curl cdrtools"
   need_kvm
 }
+# What this host runs in, when it is itself a virtual machine: "VMware", or the vendor
+# its firmware names. Nothing when it is not one.
+outer_vm() {
+  local vendor
+  vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) || vendor=""
+  case "$vendor" in VMware*) echo VMware; return 0 ;; esac
+  grep -qE '^flags.*\bhypervisor\b' /proc/cpuinfo 2>/dev/null || return 1
+  echo "${vendor:-unknown hypervisor}"
+}
 # /dev/kvm, readable and writable by this user. When it is not, say which of the
 # reasons it is: each has a different remedy.
 need_kvm() {
-  local dev=/dev/kvm me owner group mode
+  local dev=/dev/kvm me owner group mode vm
   [ -r "$dev" ] && [ -w "$dev" ] && return 0
   me=$(id -un)
   if [ ! -e "$dev" ]; then
     if ! grep -qE '^flags.*\b(vmx|svm)\b' /proc/cpuinfo 2>/dev/null; then
+      vm=$(outer_vm || true)
+      case "$vm" in
+        VMware) die "this host has no $dev: it is a VMware virtual machine, and nested virtualization is off for it.
+       Shut this virtual machine down, turn the setting on, and start it again:
+         Workstation:  Settings > Processors > Virtualize Intel VT-x/EPT or AMD-V/RVI
+         Fusion:       Settings > Processors & Memory > Advanced options >
+                       Enable hypervisor applications in this virtual machine
+         ESXi:         Edit Settings > CPU > Expose hardware assisted virtualization to the guest OS
+         or in its .vmx file:  vhv.enable = \"TRUE\"
+       If Workstation on Windows then says VT-x is not supported on this platform, Hyper-V
+       or Memory Integrity is on in Windows: turn them off and restart Windows." ;;
+        ?*) die "this host has no $dev: it is a virtual machine ($vm), and nested virtualization is off for it.
+       Turn nested virtualization on for this virtual machine in the hypervisor that runs it." ;;
+      esac
       die "this host has no $dev, and its CPU shows neither vmx nor svm.
        Hardware virtualization is off in the firmware (Intel VT-x, AMD-V or SVM), or this
        host is itself a virtual machine without nested virtualization."
@@ -982,7 +1005,7 @@ tunnel_alive() { [ -S "$TUNNEL" ] && ssh -o ControlPath="$TUNNEL" -O check tunne
 start_tunnel() {
   tunnel_alive && return 0
   rm -f "$TUNNEL" "$PORTS"
-  [ "${#TUNNEL}" -le 100 ] || die "$TUNNEL is too long a path for a unix socket: set ARTEX_SBX_STATE to a shorter folder"
+  [ "${#TUNNEL}" -le 100 ] || die "$TUNNEL is too long a path for a unix socket: set ARTEX_SBX_STATE to a shorter directory"
   local web proxy try
   for try in 0 1 2 3 4 5 6 7; do
     web=$((WEB_PORT + 2 * try)); proxy=$((PROXY_PORT + 2 * try))

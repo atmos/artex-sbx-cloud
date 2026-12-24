@@ -39,7 +39,7 @@ printf 'NOT-TO-BE-PRINTED\n' > "$tmp/outer/artex.env"
 docker exec "$db" pg_dump -U postgres -Fc --no-owner --no-privileges original > "$tmp/inner/db.dump"
 cat >"$tmp/outer/MANIFEST" <<'MANIFEST'
 format=1
-artex-sbx=0.2.1
+artex-sbx=0.2.2
 made_by=artex-sbx
 artex_ref=v0.7.2
 artex_commit=1418228fc374b9df6bcb2fa1dded695571bf7ceb
