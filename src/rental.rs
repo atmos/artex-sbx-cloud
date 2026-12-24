@@ -387,7 +387,7 @@ impl Store {
         let offer = selected["id"].as_u64().context("missing offer id")?;
         println!("GPU          {}", cloud::gpu(selected));
         println!(
-            "One UI-only instance at ${rate:.4}/h for up to {} minutes. Compute up to ${cost:.3}, transfer extra.",
+            "One UI-only instance at ${rate:.2}/h for up to {} minutes. Compute up to ${cost:.2}, transfer extra.",
             max_seconds / 60
         );
         if !yes {
@@ -555,7 +555,7 @@ fn show(j: &Job) {
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
         .unwrap_or_else(|| j.deadline.to_string());
     println!(
-        "Instance     {} · ${:.4}/h · deadline {at}",
+        "Instance     {} · ${:.2}/h · deadline {at}",
         j.id.map(|n| n.to_string())
             .unwrap_or_else(|| j.label.clone()),
         j.rate

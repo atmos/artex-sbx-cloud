@@ -215,7 +215,7 @@ pub fn preflight(cfg: &Config) -> Result<()> {
     println!("Vast.ai     {} matching offers", offers.len());
     if let Some(o) = offers.first() {
         println!(
-            "Best price  {} at ${:.3}/h",
+            "Best price  {} at ${:.2}/h",
             gpu(o),
             o["dph_total"].as_f64().unwrap()
         );
