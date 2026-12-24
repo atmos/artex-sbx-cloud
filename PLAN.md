@@ -47,7 +47,7 @@ and that no setup token appears in logs.
 
 ## Before the first full release
 
-`v0.1.2-preview` is tagged. To drop the preview label:
+`v0.1.3-preview` is tagged. To drop the preview label:
 
 - Finish [verify on a fresh rental](#verify-on-a-fresh-rental), including
   the long rental, and record the results in
