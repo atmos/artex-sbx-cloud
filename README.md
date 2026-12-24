@@ -62,7 +62,8 @@ for that rental without restarting the guest.
 ### End the rental
 
 **Billing continues after you close the browser or SSH tunnel.** End the
-rental and confirm removal when you're done. This discards the rental's data.
+rental and confirm removal when you're done. This
+[overwrites the rental's data](docs/commands.md#what-gets-wiped) before deleting it.
 
 ```sh
 artex-sbx-cloud destroy

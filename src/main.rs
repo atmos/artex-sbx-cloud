@@ -94,7 +94,7 @@ enum Action {
     },
     /// Show the first-login token in this terminal.
     Token,
-    /// End this workstation's rental and discard its data.
+    /// Overwrite this workstation's rental data, then delete the rental.
     Destroy {
         #[arg(long)]
         yes: bool,

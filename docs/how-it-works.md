@@ -24,6 +24,13 @@ and runs LiteLLM as the gateway. The provider API key and R2 secret stay on
 the Mac. The rental operator can access files and data on that machine,
 including model weights.
 
+On `destroy`, the client sends a [wipe script](../host/wipe.sh) over the same
+pinned connection before asking Vast.ai to delete the instance. It checks the
+instance ID and leaves the deletion timer alone. If nobody runs `destroy`, a
+second systemd timer runs the same script shortly before the deadline. The
+deletion timer doesn't depend on it. See
+[what gets wiped](commands.md#what-gets-wiped).
+
 ## Inside the guest
 
 The host starts an unprivileged QEMU/KVM guest using helpers from

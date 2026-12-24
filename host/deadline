@@ -7,6 +7,9 @@
 #                                     the first, which is never touched: a shorten that goes
 #                                     wrong leaves the host exactly as protected as before
 #   deadline status                   when it fires
+#   deadline wipe                     what a separate timer runs, up to ten minutes earlier:
+#                                     overwrite the rental's data, then fire if that worked.
+#                                     The deadline never waits for it
 #   deadline fire                     what the timer runs: ask the provider to destroy this
 #                                     instance, and power off if that does not work
 #
@@ -17,6 +20,8 @@
 set -euo pipefail
 unit="artex-cloud-deadline"
 early="artex-cloud-deadline-early"
+wipe="artex-cloud-wipe"
+wipe_lead=600
 conf="${ARTEX_CLOUD_DEADLINE_CONF:-/etc/artex-cloud-deadline.env}"   # the overrides are for tests;
 unit_dir="${ARTEX_CLOUD_SYSTEMD_DIR:-/etc/systemd/system}"
 provider_env="${ARTEX_CLOUD_PROVIDER_ENV:-/etc/environment}"      # nothing on a host sets them
@@ -34,13 +39,13 @@ write_file() {
 }
 
 install_timer() {
-  local name="$1" epoch="$2"
+  local name="$1" epoch="$2" service="${3:-$unit}"
   write_file "$unit_dir/$name.timer" <<EOF
 [Timer]
 OnCalendar=@$epoch
 AccuracySec=1s
 Persistent=true
-Unit=$unit.service
+Unit=$service.service
 
 [Install]
 WantedBy=timers.target
@@ -49,6 +54,20 @@ EOF
   sudo systemctl enable "$name.timer"
   sudo systemctl restart "$name.timer"
   sudo systemctl is-active --quiet "$name.timer"
+}
+
+# Leave ten minutes for the wipe, or a quarter of the time left on a short rental.
+install_wipe() {
+  local epoch="$1" lead script
+  lead=$(( (epoch - $(date +%s)) / 4 ))
+  (( lead < wipe_lead )) || lead="$wipe_lead"
+  script="$(readlink -f "$0")"
+  write_file "$unit_dir/$wipe.service" <<END
+[Service]
+Type=oneshot
+ExecStart="$script" wipe
+END
+  install_timer "$wipe" "$((epoch - lead))" "$wipe"
 }
 
 cmd_arm() {
@@ -60,7 +79,8 @@ cmd_arm() {
     # shellcheck disable=SC1090
     . "$conf"
     [[ "$epoch" == "$DEADLINE_EPOCH" && "$provider" == "$PROVIDER" ]] || die "a different deadline is already recorded"
-    if [[ -f "$unit_dir/$unit.timer" ]] && systemctl is-enabled --quiet "$unit.timer" && systemctl is-active --quiet "$unit.timer"; then
+    if [[ -f "$unit_dir/$unit.timer" ]] && systemctl is-enabled --quiet "$unit.timer" && systemctl is-active --quiet "$unit.timer" &&
+       [[ -f "$unit_dir/$wipe.timer" ]] && systemctl is-enabled --quiet "$wipe.timer" && systemctl is-active --quiet "$wipe.timer"; then
       return 0
     fi
   fi
@@ -75,6 +95,7 @@ Type=oneshot
 ExecStart="$script" fire
 EOF
   install_timer "$unit" "$epoch"
+  install_wipe "$epoch"
   echo "deadline armed for $(date -u -d "@$epoch" +%FT%TZ) ($(( (epoch - $(date +%s)) / 60 )) minutes from now), provider $provider"
 }
 
@@ -92,6 +113,7 @@ cmd_shorten() {
   fi
   install_timer "$early" "$epoch"
   printf 'DEADLINE_EPOCH=%s\nPROVIDER=%s\nEARLY_EPOCH=%s\n' "$DEADLINE_EPOCH" "$PROVIDER" "$epoch" | write_file "$conf"
+  install_wipe "$epoch"
   echo "deadline brought forward to $(date -u -d "@$epoch" +%FT%TZ) ($(( (epoch - $(date +%s)) / 60 )) minutes from now)"
 }
 
@@ -100,7 +122,24 @@ cmd_status() {
   local EARLY_EPOCH=""
   # shellcheck disable=SC1090
   . "$conf"
-  echo "deadline=${EARLY_EPOCH:-$DEADLINE_EPOCH} provider=$PROVIDER timer=$(systemctl is-active "$unit.timer" 2>/dev/null || true)${EARLY_EPOCH:+ last_resort=$DEADLINE_EPOCH early_timer=$(systemctl is-active "$early.timer" 2>/dev/null || true)}"
+  echo "deadline=${EARLY_EPOCH:-$DEADLINE_EPOCH} provider=$PROVIDER timer=$(systemctl is-active "$unit.timer" 2>/dev/null || true) wipe_timer=$(systemctl is-active "$wipe.timer" 2>/dev/null || true)${EARLY_EPOCH:+ last_resort=$DEADLINE_EPOCH early_timer=$(systemctl is-active "$early.timer" 2>/dev/null || true)}"
+}
+
+# Only a finished wipe ends the rental early. After any failure the deadline timer,
+# a separate unit, still deletes the instance on time.
+cmd_wipe() {
+  local id script result
+  script="$(dirname "$(readlink -f "$0")")/wipe.sh"
+  [[ -f "$script" ]] || die "setup never sent the wipe script; nothing to wipe"
+  id="$(sed -n 's/^CONTAINER_ID=//p' "$provider_env" | tr -d '"' | head -1)"
+  logger -t artex-cloud-deadline "deadline near; wiping this rental's data" || true
+  # A process of its own, because the wipe exits on failure.
+  # shellcheck disable=SC2016
+  if result="$(bash -c 'source "$1"; wipe_host "$2"' wipe "$script" "${id#C.}" </dev/null 2>&1)"; then
+    systemctl start --no-block "$unit.service"
+  else
+    die "wipe not finished: ${result##*$'\n'}. The deadline still applies"
+  fi
 }
 
 cmd_fire() {
@@ -138,6 +177,7 @@ case "${1:-}" in
   arm)    shift; cmd_arm "$@" ;;
   shorten) shift; cmd_shorten "$@" ;;
   status) cmd_status ;;
+  wipe)   cmd_wipe ;;
   fire)   cmd_fire ;;
   *)      sed -n '1d; /^#/!q; s/^# \{0,1\}//p' "$0" >&2; exit 1 ;;
 esac

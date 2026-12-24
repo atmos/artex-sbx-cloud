@@ -12,8 +12,12 @@ use std::{
 
 const REMOTE: &str = "/root/artex-cloud";
 const NETWORK: &str = include_str!("../host/network.sh");
+const WIPE: &str = include_str!("../host/wipe.sh");
+/// Overwriting a disk takes minutes. A slow or stuck host cannot keep billing.
+const WIPE_LIMIT: Duration = Duration::from_secs(600);
 const SCRIPTS: &[(&str, &str)] = &[
     ("network.sh", NETWORK),
+    ("wipe.sh", WIPE),
     ("bootstrap", include_str!("../host/bootstrap")),
     ("panel-build", include_str!("../host/panel-build")),
     ("sandbox.sh", include_str!("../host/sandbox.sh")),
@@ -182,6 +186,18 @@ impl Host {
         Ok(connections::parse(&text))
     }
 
+    /// Overwrite this rental's data before the provider deletes the instance.
+    pub fn wipe(&self, id: u64) -> Result<()> {
+        let script = format!("{WIPE}\nwipe_host {id} </dev/null 2>&1\n");
+        let (status, out) = connections::bounded(
+            self.single("bash -se", false),
+            script.into_bytes(),
+            WIPE_LIMIT,
+            1 << 16,
+        )?;
+        wipe_result(status.success(), &String::from_utf8_lossy(&out))
+    }
+
     pub fn connection_check(&self) -> Result<()> {
         let out = self
             .base(false)
@@ -230,10 +246,10 @@ impl Host {
         let result = self.call(&cmd, include_bytes!("../host/deadline"))?;
         ensure!(
             result.contains(&format!(
-                "deadline={} provider=vast timer=active",
+                "deadline={} provider=vast timer=active wipe_timer=active",
                 job.deadline
             )),
-            "host did not verify the deletion timer"
+            "host did not verify the deletion and wipe timers"
         );
         Ok(())
     }
@@ -391,6 +407,16 @@ guest_run 'cd "$APP" && din compose exec -T postgres psql -X -qAt -U artex -d ar
     }
 }
 
+fn wipe_result(success: bool, text: &str) -> Result<()> {
+    let last = text.lines().last().unwrap_or("no reply from the host");
+    ensure!(
+        success && matches!(last, "wiped" | "empty"),
+        "{}",
+        last.replace(char::is_control, "?")
+    );
+    Ok(())
+}
+
 fn network_response(text: &str, edit: bool) -> Result<(&str, Option<String>)> {
     if !edit {
         return Ok((text, None));
@@ -532,6 +558,16 @@ network_request() {{ printf '%s\n' "$@"; }}
         );
         assert!(network_response("policy-sha256=bogus", true).is_err());
         assert!(network_response("", true).is_err());
+    }
+
+    #[test]
+    fn only_a_finished_wipe_counts() {
+        assert!(wipe_result(true, "wiped\n").is_ok());
+        assert!(wipe_result(true, "empty\n").is_ok());
+        assert!(wipe_result(true, "").is_err());
+        assert!(wipe_result(false, "wiped\n").is_err());
+        let error = wipe_result(false, "could not clear swap\x1b\n").unwrap_err();
+        assert_eq!(error.to_string(), "could not clear swap?");
     }
 
     #[test]

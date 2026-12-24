@@ -125,7 +125,8 @@ These commands wait at most 30 seconds for the log. If the copy fails,
 `destroy` says so and deletes the rental anyway.
 
 **Nothing runs in between.** If a rental ends at its deadline, you have what
-the last of those commands saved. Run `status` near the end to get the rest.
+the last of those commands saved. Run `status` near the end to get the rest,
+but before the [wipe](#what-gets-wiped) starts 10 minutes ahead of the deadline.
 Copies aren't deleted for you. Only connections are saved, not the setup,
 model or ARTEX logs.
 
@@ -150,10 +151,32 @@ artex-sbx-cloud destroy
 artex-sbx-cloud status
 ```
 
-`destroy` asks before discarding the rental and its data. `destroy --yes`
+`destroy` asks before wiping and deleting the rental. `destroy --yes`
 skips that prompt. Closing the tunnel leaves the rental running. The
 deadline timer depends on the host running and reaching Vast.ai. If deletion
 is unconfirmed, check the provider directly for continued billing.
+
+### What gets wiped
+
+Before deleting the instance, `destroy` stops the guest and model, then
+overwrites the guest's disk, keys and setup files with zeros. It deletes the
+model, Docker data and system logs, and fills the free space with zeros to
+cover them. **This takes up to 10 minutes, and the rental bills until it's
+deleted.**
+
+- If the wipe fails or runs out of time, `destroy` says so and deletes the
+  rental anyway.
+- The operating system and deletion timer stay in place until Vast.ai removes
+  the instance. If that request fails, the timer still ends the rental.
+- An instance that isn't running when you destroy it is deleted without a wipe.
+- A rental left to expire wipes itself first, starting 10 minutes before the
+  deadline, or later on rentals under 40 minutes. **The preview stops
+  working at that point.** Once wiped, the rental is deleted without waiting for
+  the deadline. If the wipe fails or is still running, the rental is deleted
+  at the deadline as usual.
+- Rentals started with an older client expire without a wipe. Use `destroy`.
+- The provider controls the physical disk. A wipe can't reach snapshots or
+  copies the operator made, or blocks its storage has already moved.
 
 ## Work with a backup
 

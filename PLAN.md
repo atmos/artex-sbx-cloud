@@ -41,6 +41,7 @@ and that no setup token appears in logs.
   reconnect. Check the timer before disconnecting the Mac.
 - Test explicit destruction and unattended expiry on separate rentals.
   Confirm removal and temporary key cleanup with the provider in each case.
+  Time the disk wipe in both cases and check that it finishes within its limit.
 - Run one rental longer than two hours, ideally close to the 48-hour limit.
   Watch the model server, disk use and tunnel reconnects over that time,
   and confirm the deletion timer still fires at the configured deadline.

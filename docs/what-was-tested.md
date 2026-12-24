@@ -42,13 +42,19 @@ The [connection log](commands.md#see-what-the-guest-connected-to) is covered
 offline with a simulated journal, and saving it to the Mac with local files. **It is still untested on a rental**,
 including whether the provider's kernel accepts the logging rules.
 
+## Disk wipe
+
+The [wipe](commands.md#what-gets-wiped) on `destroy` and before the deadline is
+covered offline on scratch directories with simulated system tools and timers. **It is still untested on a
+rental**, including how long it takes there.
+
 ## Run the local checks
 
 Run these from the repository root. They don't create a rental.
 
 | Command | Coverage |
 | --- | --- |
-| `make test` | Offline Rust tests and [allow-list tests](../tests/network.sh) using Bash and jq with simulated DNS, guest and firewall responses |
+| `make test` | Offline Rust tests and [allow-list tests](../tests/network.sh) using Bash and jq with simulated DNS, guest and firewall responses, [wipe tests](../tests/wipe.sh) and [timer tests](../tests/deadline.sh) |
 | `make lint` | Rust formatting, Clippy and ShellCheck |
 | `bash tests/preview.sh` | The restricted HTTP handler, using Go without starting a server |
 | `make test-recovery` | Encryption, byte-for-byte recovery, PostgreSQL restore, company view and invalid archives |

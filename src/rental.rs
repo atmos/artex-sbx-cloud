@@ -142,12 +142,16 @@ impl Store {
         if let Some(row) = lookup(key, j)? {
             if !yes {
                 confirm(&format!(
-                    "Destroy instance {id} and discard its private console data?"
+                    "Wipe and destroy instance {id}, discarding its private console data?"
                 ))?;
             }
             // The last chance to copy it. Never a reason to keep the instance.
             if j.started && provider_ready(&row) {
                 self.keep_connections(j);
+            }
+            // Setup sends nothing private until the deadline is armed.
+            if j.armed && provider_ready(&row) {
+                self.wipe(j, id);
             }
             let path = format!("/api/v0/instances/{id}/");
             let deleted = vast(key, "DELETE", &path, Some(json!({})));
@@ -165,6 +169,18 @@ impl Store {
         self.retire(key, j)?;
         println!("Instance {id} confirmed gone.");
         Ok(())
+    }
+
+    /// Failure is only reported: an instance left running keeps billing, and
+    /// deleting it is still the best way left to discard the data.
+    fn wipe(&self, job: &Job, id: u64) {
+        println!("Disk         overwriting the rental's data, 10 minutes at most");
+        match self.host(job).and_then(|host| host.wipe(id)) {
+            Ok(()) => println!("Disk         wiped"),
+            Err(e) => {
+                eprintln!("Disk         wipe not finished: {e:#}. Deleting the instance anyway")
+            }
+        }
     }
 
     /// Update this Mac's copy of the connection log. Failure is only reported:
@@ -446,6 +462,7 @@ impl Store {
             "One UI-only instance at ${rate:.2}/h for up to {} minutes. Compute up to ${cost:.2}, transfer extra.",
             max_seconds / 60
         );
+        println!("The preview stops up to 10 minutes before the deadline to wipe the disk.");
         if !yes {
             confirm("Rent this GPU?")?;
         }
