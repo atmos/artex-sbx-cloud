@@ -3,6 +3,7 @@ mod backups;
 mod cloud;
 mod company_view;
 mod config;
+mod connections;
 mod credentials;
 mod duration;
 mod network;
@@ -78,6 +79,18 @@ enum Action {
     NetworkAllowList {
         #[command(subcommand)]
         action: Option<network::Network>,
+    },
+    /// Show what the active preview guest connected to, or was refused.
+    #[command(
+        after_help = "Times are the rental's. `allowed` means the firewall let it through, not that the\nother end answered. The log is rate limited. Each run also updates\nthe copy on this Mac, which outlives the rental."
+    )]
+    Logs {
+        /// Each new allowed connection and each blocked packet, oldest first.
+        #[arg(long, required = true)]
+        connections: bool,
+        /// Show at most this many of the latest lines.
+        #[arg(short = 'n', long, default_value_t = 40, value_parser = clap::value_parser!(u32).range(1..=10000))]
+        lines: u32,
     },
     /// Show the first-login token in this terminal.
     Token,
@@ -204,6 +217,9 @@ fn main() -> Result<()> {
         Action::NetworkAllowList { action } => {
             let args = action.unwrap_or_default().args()?;
             rental::Store::open()?.network(&args)?;
+        }
+        Action::Logs { lines, .. } => {
+            rental::Store::open()?.connections(lines as usize)?;
         }
         Action::Token => rental::Store::open()?.status(true)?,
         Action::Destroy { yes } => {

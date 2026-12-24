@@ -49,6 +49,10 @@ guest_run() {
     return 1
   fi
 }
+if ! sed --version >/dev/null 2>&1; then
+  sed() { [[ "$1" != -u ]] || shift; command sed "$@"; }
+fi
+journalctl() { [[ ! -f no_journal ]] && cat journal; }
 nft() {
   case "$1" in
     -f)
@@ -106,6 +110,33 @@ echo '203.0.113.1 STREAM' >addresses
 boundary_check initial
 run list | grep -q private-model
 run show | grep -q '10.242.169.3 . 4000'
+# Each accepted packet passes the logging chain, and nothing is accepted before it.
+grep -Fq 'log prefix "artex-sbx allowed: "' live
+grep -Fq 'log prefix "artex-sbx blocked: "' live
+[[ "$(sed -n '/chain sent {/,/^  }/p' live | grep -c accept)" == 0 ]]
+[[ "$(grep -c 'goto passed' live)" == 1 ]]
+: >journal
+[[ "$(run connections 40)" == "no connection is in the kernel's log" ]]
+at='2026-12-23T10:00:00+0000 vm kernel: artex-sbx'
+cat >journal <<JOURNAL
+2026-12-23T10:00:00+0000 vm kernel: usb 1-1: new device
+$at allowed: IN=artex0 OUT=br0 MAC=52:54 SRC=192.168.161.1 DST=10.242.169.3 LEN=60 PROTO=TCP SPT=40000 DPT=4000 WINDOW=64240 SYN
+$at blocked: IN=artex0 OUT=eth0 MAC=52:54 SRC=192.168.161.1 DST=9.9.9.9 LEN=60 PROTO=ICMP TYPE=3 CODE=3 [SRC=1.1.1.1 DST=10.0.0.5 PROTO=TCP SPT=1 DPT=443 ]
+JOURNAL
+run connections 40 >output
+diff output - <<'LINES'
+2026-12-23T10:00:00+0000  allowed  TCP  10.242.169.3:4000
+2026-12-23T10:00:00+0000  blocked  ICMP  9.9.9.9
+LINES
+[[ "$(run connections 1)" == *'blocked  ICMP  9.9.9.9' ]]
+reject 'invalid number' connections 0
+touch no_journal
+reject 'could not read' connections 40
+rm no_journal
+cp "$RULES" logging
+grep -v 'log prefix' logging >"$RULES"
+reject 'older client' connections 40
+cp logging "$RULES"
 reject 'is required' rm "tcp://$GATEWAY"
 reject 'not on the allow-list' budget https://example.com 100
 reject 'public IPv4' add 10.242.168.2:8080

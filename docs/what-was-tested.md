@@ -38,6 +38,10 @@ The offline tests cover edits, DNS refresh, rollback and reconnects with
 a changed policy. Those cases still need a disposable Linux host for
 verification against the kernel.
 
+The [connection log](commands.md#see-what-the-guest-connected-to) is covered
+offline with a simulated journal, and saving it to the Mac with local files. **It is still untested on a rental**,
+including whether the provider's kernel accepts the logging rules.
+
 ## Run the local checks
 
 Run these from the repository root. They don't create a rental.
@@ -56,7 +60,7 @@ password and a container with networking disabled. It doesn't read Keychain.
 ## Pinned code
 
 The [sandbox helpers](../host/sandbox.sh) come from
-[artex-sbx 0.2.2 at 4dacd18](https://github.com/atmos/artex-sbx/tree/4dacd18d32adc23f358e78201abd5cb613e10721)
+[artex-sbx 0.2.3 at 281d405](https://github.com/atmos/artex-sbx/tree/281d4056a99d8b06285ca2b4d7bcdd7d31663bd8)
 under the same [MIT license](../LICENSE) and author. The guest builds ARTEX v0.7.2
 at `1418228fc374` with the [restricted HTTP handler](../host/panel-build).
 

@@ -52,6 +52,7 @@ Once the preview is ready, check its saved destinations and the live firewall.
 ```sh
 artex-sbx-cloud al list
 artex-sbx-cloud al show
+artex-sbx-cloud logs --connections
 ```
 
 Each rental starts with only the private model gateway. You can

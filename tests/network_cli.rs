@@ -5,17 +5,19 @@ fn unavailable_rentals_fail_before_provider_or_ssh_access() {
     let home = tempfile::tempdir().unwrap();
     let state = home.path().join(".local/state/artex-sbx-cloud");
     let run = |message: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_artex-sbx-cloud"))
-            .env_clear()
-            .env("HOME", home.path())
-            .args(["al", "list"])
-            .output()
-            .unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && error.contains(message),
-            "{error}"
-        );
+        for args in [&["al", "list"][..], &["logs", "--connections"]] {
+            let output = Command::new(env!("CARGO_BIN_EXE_artex-sbx-cloud"))
+                .env_clear()
+                .env("HOME", home.path())
+                .args(args)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(message),
+                "{error}"
+            );
+        }
     };
     run("no active rental");
     fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();

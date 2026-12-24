@@ -1,5 +1,5 @@
 //! Pinned SSH to one VM. Use only job keys. The only local listener is the web UI.
-use crate::{credentials::command, rental::Job};
+use crate::{connections, credentials::command, rental::Job};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::{IsTerminal, Write},
@@ -110,19 +110,25 @@ impl Host {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// One command on a connection of its own, apart from the UI tunnel.
+    fn single(&self, cmd: &str, first: bool) -> Command {
+        let mut ssh = self.base(first);
+        ssh.args([
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
+        ])
+        .arg(self.login())
+        .arg(cmd);
+        ssh
+    }
+
     fn execute(&self, cmd: &str, input: &[u8], first: bool) -> Result<std::process::Output> {
         let mut child = self
-            .base(first)
-            .args([
-                "-o",
-                "ClearAllForwardings=yes",
-                "-o",
-                "ControlMaster=no",
-                "-o",
-                "ControlPath=none",
-            ])
-            .arg(self.login())
-            .arg(cmd)
+            .single(cmd, first)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -153,6 +159,27 @@ impl Host {
         }
         print!("{message}");
         Ok(hash)
+    }
+
+    /// Every connection the host still has a record of, within a time limit.
+    pub fn connections(&self, job: &Job) -> Result<Vec<String>> {
+        let script = network_script(job, &["connections".into(), connections::MAX_LINES.into()])?;
+        let (status, out) = connections::bounded(
+            self.single("bash -se", false),
+            script.into_bytes(),
+            connections::TIME_LIMIT,
+            connections::MAX_BYTES,
+        )?;
+        let text = String::from_utf8_lossy(&out);
+        if !status.success() {
+            let reason = text
+                .lines()
+                .last()
+                .unwrap_or("no reply from the host")
+                .replace(char::is_control, "?");
+            bail!("{reason}");
+        }
+        Ok(connections::parse(&text))
     }
 
     pub fn connection_check(&self) -> Result<()> {

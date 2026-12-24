@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Vendored artex-sbx 4dacd18 (0.2.2). Only the guest, firewall, tunnel and panel
+# Vendored artex-sbx 281d405 (0.2.3). Only the guest, firewall, tunnel and panel
 # helpers needed by the verification environment. MIT, see LICENSE.
 # shellcheck disable=SC2016,SC2034
 set -euo pipefail
 
-CTL_VERSION="0.2.2"
+CTL_VERSION="0.2.3"
 CTL="artex-sbx"
 
 # ---- where things are ---------------------------------------------------------
@@ -47,6 +47,7 @@ IMAGE_SHA256="04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
 # The tap, and the small network on it.
 TAP="artex0"
 NFT_TABLE="artex_sandbox"
+LOG_TAG="artex-sbx"                             # what the table's lines in the kernel log start with
 SUBNET="${ARTEX_SBX_SUBNET:-192.168.161}"
 GUEST_IP="$SUBNET.1"                          # the guest's one card
 HOST_IP="$SUBNET.2"                           # this host's end of the tap
@@ -684,7 +685,10 @@ write_policy() {
     echo "    iifname @sbx_build_window fib daddr type != local ip daddr != { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } tcp dport { 80, 443 } goto sent"
     echo "    goto denied"
     echo "  }"
+    echo "  # The log has a rate of its own, so a flood cannot fill the host's disk. What is"
+    echo "  # over it is still dropped and still counted in the set tried."
     echo "  chain denied {"
+    echo "    limit rate 10/second burst 100 packets log prefix \"$LOG_TAG blocked: \" level info"
     echo "    meta l4proto { tcp, udp } update @tried { ip daddr . th dport } drop"
     echo "    counter drop"
     echo "  }"
@@ -693,9 +697,15 @@ write_policy() {
     [ "$UP_KBIT" = 0 ] || echo "    limit rate over $((UP_KBIT * 125)) bytes/second burst $((UP_KBIT * 125)) bytes counter drop comment \"the rate: all connections together\""
     printf '%s' "$owns" | awk '!seen[$1 " " $2]++' | while read -r a port own; do
       [ "$own" = 0 ] || echo "    ip daddr $a tcp dport $port $(budget_limit "$own") counter drop comment \"its own budget: $own MB an hour\""
-      echo "    ip daddr $a tcp dport $port accept"
+      echo "    ip daddr $a tcp dport $port goto passed"
     done
     [ "$UP_HOUR_MB" = 0 ] || echo "    update @spent { ip daddr . th dport $(budget_limit "$UP_HOUR_MB") } counter drop comment \"the budget: $UP_HOUR_MB MB an hour to one address:port\""
+    echo "    goto passed"
+    echo "  }"
+    echo "  # On its way. A new connection is logged, up to a rate; the counter has the rest."
+    echo "  chain passed {"
+    echo "    ct state new limit rate over 50/second burst 1000 packets counter accept comment \"let through, but too many at once to log\""
+    echo "    ct state new log prefix \"$LOG_TAG allowed: \" level info"
     echo "    accept"
     echo "  }"
     echo "}"
@@ -826,6 +836,25 @@ al_show() {
   echo "table inet $NFT_TABLE, as this host's kernel has it loaded (counters since it was last loaded):"
   echo
   root nft list table inet "$NFT_TABLE" || die "the tap $TAP is there but table inet $NFT_TABLE is not: $CTL up"
+}
+# The kernel's log, from every boot the journal still has. Arguments go to journalctl.
+kernel_log() { root journalctl -q --no-pager -o short-iso _TRANSPORT=kernel "$@"; }
+# The table's lines in it, as: time, allowed or blocked, protocol, address:port. An ICMP
+# error quotes another packet's header in brackets, which the guest can make up: only
+# what comes before a bracket is read.
+connection_lines() {
+  local head="^([^ ]+) .*kernel: (\\[[^]]*\\] )?$LOG_TAG (allowed|blocked): IN=$TAP OUT=[^ ]* (MAC=[^ ]* )?SRC=[^ ]+ DST=([^ ]+) [^[]*"
+  sed -u -nE \
+    -e "s/${head}PROTO=(TCP|UDP) SPT=[0-9]+ DPT=([0-9]+) .*/\\1  \\3  \\6  \\5:\\7/p;t" \
+    -e "s/${head}PROTO=([^ ]+).*/\\1  \\3  \\6  \\5/p"
+}
+show_connections() { # show_connections <lines> <follow>
+  have journalctl || die "this reads the kernel's log with journalctl, which is not here. The lines are in the kernel's log, marked $LOG_TAG: sudo dmesg"
+  local out
+  out="$(kernel_log | connection_lines | tail -n "$1")" || die "could not read the kernel's log"
+  if [ -n "$out" ]; then printf '%s\n' "$out"
+  elif [ "$2" != yes ]; then echo "no connection is in the kernel's log"; fi
+  [ "$2" != yes ] || kernel_log -f -n 0 | connection_lines
 }
 al_test_ready() { boundary_there || warn "the firewall is not loaded: everything will be blocked ($CTL up)"; }
 

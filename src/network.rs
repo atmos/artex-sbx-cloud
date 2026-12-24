@@ -134,6 +134,28 @@ mod tests {
     }
 
     #[test]
+    fn logs_name_their_source_and_bound_the_lines() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(["artex-sbx-cloud", "logs"].iter().chain(args))
+                .map(|cli| match cli.command {
+                    Action::Logs { lines, .. } => lines,
+                    _ => panic!("expected logs"),
+                })
+                .ok()
+        };
+        assert_eq!(parse(&["--connections"]), Some(40));
+        assert_eq!(parse(&["--connections", "-n", "100"]), Some(100));
+        for args in [
+            &[][..],
+            &["--connections", "-n", "0"],
+            &["--connections", "-n", "10001"],
+            &["--connections", "-n", "1;id"],
+        ] {
+            assert_eq!(parse(args), None);
+        }
+    }
+
+    #[test]
     fn url_secrets_stay_off_the_rental() {
         assert_eq!(
             parse(&["al", "add", "https://example.org/page?token=secret"]).unwrap(),

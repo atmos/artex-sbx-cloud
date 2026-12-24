@@ -90,6 +90,48 @@ task execution disabled. If a policy check fails, compare `al list` with
 `al show` and check `artex-sbx-cloud status`. A new rental starts with the
 gateway alone.
 
+## See what the guest connected to
+
+```sh
+artex-sbx-cloud logs --connections
+artex-sbx-cloud logs --connections -n 200
+```
+
+```
+2026-12-23T10:00:00+0000  allowed  TCP  10.242.169.3:4000
+2026-12-23T10:00:04+0000  blocked  TCP  9.9.9.9:443
+```
+
+Each line is a new connection the firewall let through or a packet it
+blocked, oldest first. You get the latest 40 unless you pass `-n`, up to
+10,000. The preview must be ready. Entries go back to when the guest first
+started, so they include downloads made while the panel was built.
+
+- `allowed` means the firewall let it through, not that the other end
+  answered. A blocked program that keeps trying makes several lines.
+- Lines have addresses and ports, not names or contents.
+- Logging is limited to 50 allowed connections and 10 blocked packets a
+  second after an initial burst. Traffic over a sending limit isn't logged.
+  `al show` has the counters.
+- The host keeps the log outside the guest. It survives allow-list changes.
+
+### The copy on your Mac
+
+The rental's log is lost with the rental, so the client keeps a copy in
+`~/.local/state/artex-sbx-cloud/logs/<rental label>/connections.log`,
+readable only by you. `up`, `status` and `logs --connections` update it once
+the preview is ready, and `destroy` updates it before deleting the rental.
+These commands wait at most 30 seconds for the log. If the copy fails,
+`destroy` says so and deletes the rental anyway.
+
+**Nothing runs in between.** If a rental ends at its deadline, you have what
+the last of those commands saved. Run `status` near the end to get the rest.
+Copies aren't deleted for you. Only connections are saved, not the setup,
+model or ARTEX logs.
+
+A rental started with an older client doesn't log connections, and the
+command says so. Start a new rental to get the log.
+
 ## If setup stops
 
 The VM can start billing before SSH works. Keep `up` running until you see

@@ -4,6 +4,7 @@ use crate::{
     cloud::{self, now, vast},
     company_view::CompanyNames,
     config::{Config, MAX_DEADLINE_SECS},
+    connections,
     credentials::{self, Secret},
     remote::{self, Host},
 };
@@ -138,11 +139,15 @@ impl Store {
 
     pub fn destroy(&self, key: &Secret, j: &mut Job, yes: bool) -> Result<()> {
         let id=j.id.context("order has no confirmed instance ID. Check Vast.ai for the ownership label before proceeding")?;
-        if lookup(key, j)?.is_some() {
+        if let Some(row) = lookup(key, j)? {
             if !yes {
                 confirm(&format!(
                     "Destroy instance {id} and discard its private console data?"
                 ))?;
+            }
+            // The last chance to copy it. Never a reason to keep the instance.
+            if j.started && provider_ready(&row) {
+                self.keep_connections(j);
             }
             let path = format!("/api/v0/instances/{id}/");
             let deleted = vast(key, "DELETE", &path, Some(json!({})));
@@ -162,9 +167,52 @@ impl Store {
         Ok(())
     }
 
-    pub fn network(&self, args: &[String]) -> Result<()> {
+    /// Update this Mac's copy of the connection log. Failure is only reported:
+    /// the caller has more important work, such as ending the rental.
+    fn keep_connections(&self, job: &Job) {
+        let saved = self
+            .host(job)
+            .and_then(|host| host.connections(job))
+            .and_then(|lines| connections::save(&self.base, &job.label, lines));
+        match saved {
+            Ok(_) => self.show_saved(job),
+            Err(e) => eprintln!("Connections  not saved: {e:#}"),
+        }
+    }
+    fn show_saved(&self, job: &Job) {
+        let path = connections::path(&self.base, &job.label);
+        if path.exists() {
+            println!("Connections  saved in {}", path.display());
+        }
+    }
+
+    pub fn connections(&self, count: usize) -> Result<()> {
+        let (job, host) = self.running()?;
+        let lines = host
+            .connections(&job)
+            .context("could not read the connection log")?;
+        let shown = |lines: &[String]| {
+            if lines.is_empty() {
+                println!("No connections logged yet.");
+            }
+            for line in &lines[lines.len().saturating_sub(count)..] {
+                println!("{line}");
+            }
+        };
+        match connections::save(&self.base, &job.label, lines.clone()) {
+            Ok(all) => shown(&all),
+            Err(e) => {
+                shown(&lines);
+                eprintln!("Connections  not saved: {e:#}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The active rental, once its setup has started and while it is running.
+    fn running(&self) -> Result<(Job, Host)> {
         self.lock()?;
-        let mut job = self
+        let job = self
             .load()?
             .context("no active rental. Run artex-sbx-cloud up first")?;
         ensure!(
@@ -185,6 +233,11 @@ impl Store {
             now() < job.deadline,
             "rental deadline reached. Check status"
         );
+        Ok((job, host))
+    }
+
+    pub fn network(&self, args: &[String]) -> Result<()> {
+        let (mut job, host) = self.running()?;
         if let Some(hash) = host.network(&job, args)? {
             job.network_hash = Some(hash);
             self.save(&job)
@@ -208,6 +261,7 @@ impl Store {
             );
             self.retire(&key, &mut job)?;
             println!("Instance gone.");
+            self.show_saved(&job);
             return Ok(());
         };
         if token {
@@ -216,12 +270,16 @@ impl Store {
         show(&job);
         if job.started {
             let host = self.host(&job)?;
-            println!("Status       {}", host.status()?);
+            let report = host.status()?;
+            println!("Status       {report}");
             if let Some(port) = job.local_port
                 && host.connected(&job)
             {
                 println!("Open ARTEX   http://127.0.0.1:{port}/");
                 host.login_help();
+            }
+            if report.starts_with("ready ") {
+                self.keep_connections(&job);
             }
         } else {
             let state = row["actual_status"]
@@ -303,6 +361,7 @@ impl Store {
             );
         }
         host.login_help();
+        self.keep_connections(&job);
         show(&job);
         println!("End rental   artex-sbx-cloud destroy");
         Ok(())

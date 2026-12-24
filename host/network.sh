@@ -100,10 +100,21 @@ network_request() {
       }' "$ALLOW_LIST"
       ;;
     show) al_show ;;
+    connections) connection_log "$1" ;;
     test) boundary_check "$approved"; network_test "$@" ;;
     add|rm|budget|apply) boundary_check "$approved"; network_edit "$action" "$@" ;;
     *) die "unknown network-allow-list operation" ;;
   esac
+}
+
+# The rules and the log reader come from the rental's own sandbox.sh. A rental
+# started before they existed records nothing, which is not an empty log.
+connection_log() {
+  [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] || die "invalid number of lines"
+  if ! declare -F show_connections >/dev/null || ! grep -Fq "log prefix \"$LOG_TAG " "$RULES"; then
+    die "this rental started with an older client and does not log connections. A new rental will"
+  fi
+  show_connections "$1" no
 }
 
 # Adapted from artex-sbx's G_REACH and cmd_allow_list (MIT, see LICENSE).
