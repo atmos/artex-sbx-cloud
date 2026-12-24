@@ -34,8 +34,9 @@ deadline. The dry run shows configured limits without looking up an offer.
 
 ## Sign in and reconnect
 
-Open the `http://127.0.0.1:…/` link printed by `up`. For first login the
-terminal shows a separate setup token. Use a unique temporary password.
+Open the `http://127.0.0.1:…/` link printed by `up`. On first login the
+setup page asks for the setup token shown in the terminal, then a password
+of at least 12 characters. Use a unique temporary password.
 Check the model under **System → LLM**.
 
 ```sh
@@ -44,8 +45,9 @@ artex-sbx-cloud token
 ```
 
 `status` checks the saved rental with Vast.ai and shows the setup stage or
-active link when available. `token` shows the first-login token in a terminal
-until you set a password. Run `up` again to resume setup or reopen the link.
+active link when available. Until you set a password, `up`, `status` and
+`token` show the setup token. They only print it in a terminal, so it stays out
+of pipes and logs. Run `up` again to resume setup or reopen the link.
 
 ## Manage the guest allow-list
 

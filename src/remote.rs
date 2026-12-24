@@ -266,10 +266,20 @@ guest_run 'cd "$APP" && din compose exec -T postgres psql -X -qAt -U artex -d ar
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
             "unrecognized token output"
         );
-        if !token.is_empty() {
-            println!("Setup token  {token}");
-        }
+        println!("{}", first_login(&token));
         Ok(())
+    }
+
+    /// First-login help beside the link. The token itself never reaches a pipe
+    /// or log, and a failed lookup must not hide the rest of the report.
+    pub fn login_help(&self) {
+        if !std::io::stdout().is_terminal() {
+            println!(
+                "First login  if no password is set, run artex-sbx-cloud token in your terminal"
+            );
+        } else if self.token().is_err() {
+            println!("Setup token  could not be read. Try artex-sbx-cloud token");
+        }
     }
 
     fn control(&self, verb: &str) -> bool {
@@ -431,9 +441,25 @@ fn check_response(text: &str, path: &str, label: &str) -> bool {
         }
 }
 
+fn first_login(token: &str) -> String {
+    if token.is_empty() {
+        return "Setup token  none. A password is already set, or ARTEX is not up".into();
+    }
+    format!(
+        "First login  the setup page asks for this token, then a new password (at least 12 characters)\nSetup token  {token}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_login_always_says_something() {
+        let shown = first_login("abc-123");
+        assert!(shown.contains("setup page") && shown.ends_with("Setup token  abc-123"));
+        assert!(first_login("").contains("password is already set"));
+    }
 
     #[test]
     fn network_request_passes_literal_arguments() {

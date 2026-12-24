@@ -220,7 +220,8 @@ impl Store {
             if let Some(port) = job.local_port
                 && host.connected(&job)
             {
-                println!("Open ARTEX   http://127.0.0.1:{port}/")
+                println!("Open ARTEX   http://127.0.0.1:{port}/");
+                host.login_help();
             }
         } else {
             let state = row["actual_status"]
@@ -301,11 +302,7 @@ impl Store {
                 names.len()
             );
         }
-        if io::stdout().is_terminal() {
-            host.token()?;
-        } else {
-            println!("First login  artex-sbx-cloud token (in your terminal)");
-        }
+        host.login_help();
         show(&job);
         println!("End rental   artex-sbx-cloud destroy");
         Ok(())
